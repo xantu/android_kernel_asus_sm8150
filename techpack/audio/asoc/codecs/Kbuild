@@ -215,6 +215,7 @@ ifeq ($(KERNEL_BUILD), 1)
 	obj-y	+= tas2557/
 	obj-y	+= tas256x/
 	obj-y	+= tfa98xx/
+	obj-y	+= tfa9874/
 endif
 
 ifeq ($(CONFIG_SND_SOC_GCOV), y)

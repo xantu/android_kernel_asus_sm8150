@@ -531,6 +531,7 @@ struct usbpd {
 	/* non-qcom pps control */
 	bool		non_qcom_pps_ctr;
 #endif
+#endif
 #ifdef CONFIG_ASUS_PD_CHARGER
 	int			src_cap_cnt;
 #endif

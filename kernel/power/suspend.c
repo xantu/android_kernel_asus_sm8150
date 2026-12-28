@@ -449,7 +449,9 @@ static int suspend_enter(suspend_state_t state, bool *wakeup)
 		if (!(suspend_test(TEST_CORE) || *wakeup)) {
 			trace_suspend_resume(TPS("machine_suspend"),
 				state, true);
+#ifdef CONFIG_ASUS_POWER_DEBUG
 			suspend_happened = true;
+#endif
 			error = suspend_ops->enter(state);
 			update_marker("M - Start System Resume");
 			trace_suspend_resume(TPS("machine_suspend"),

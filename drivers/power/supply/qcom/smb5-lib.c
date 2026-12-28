@@ -198,7 +198,7 @@ static bool create_asus_chg_ws = false;
 extern bool asus_chg_ws_disable;
 
 #ifdef CONFIG_ASUS_PD_CHARGER
-static final_pd_mw = 5000;
+static int final_pd_mw = 5000;
 int * chg_eval_src_caps_asus(int src_cap_cnt, u32 *received_pdos)
 {
 	int i = 0, index = 0;

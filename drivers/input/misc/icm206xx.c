@@ -4196,7 +4196,7 @@ static void icm206xx_release_gpios_cci(struct icm_ctrl_t *i_ctrl)
         icm206xx_release_intr(i_ctrl);
 }
 
-static icm206xx_get_dt_info(struct device *dev, struct icm_ctrl_t *i_ctrl)
+static int icm206xx_get_dt_info(struct device *dev, struct icm_ctrl_t *i_ctrl)
 {
         int rc = 0;
         struct device_node *of_node = NULL;

@@ -52,14 +52,14 @@
 #include "ufs-debugfs.h"
 #include "ufs-qcom.h"
 
-#ifdef CONFIG_DEBUG_FS
-
 static  u8 pre_Pre_EOL;
 static  u8 pre_life_time_A;
 static  u8 pre_life_time_B;
 char* ufs_vendor;
 char* ufs_spec_ver;
 static bool init_ufs_health_flag = false;
+
+#ifdef CONFIG_DEBUG_FS
 
 static int ufshcd_tag_req_type(struct request *rq)
 {

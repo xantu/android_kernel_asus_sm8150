@@ -2271,11 +2271,11 @@ static int qti_haptics_probe(struct platform_device *pdev)
 	}
 	printk("[vibrator] %s : create sysfs ok\n", __func__);
 
-//#ifdef CONFIG_DEBUG_FS
+#ifdef CONFIG_DEBUG_FS
 	rc = qti_haptics_add_debugfs(chip);
 	if (rc < 0)
 		dev_dbg(chip->dev, "create debugfs failed, rc=%d\n", rc);
-//#endif
+#endif
 	printk("[vibrator] %s : end !!!\n",__func__);
 	return 0;
 

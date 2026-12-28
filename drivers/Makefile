@@ -192,4 +192,13 @@ obj-$(CONFIG_HALLS)		+= halls/
 obj-$(CONFIG_TRUSTY)		+= trusty/
 # GNSS driver
 obj-$(CONFIG_GNSS_SIRF)		+= gnsssirf/
+#randy mcu driver
+obj-y				+= msp/
 obj-$(CONFIG_GNSS)		+= gnss/
+
+#Tuxera
+ifdef CONFIG_TUXERA_USERDEBUG
+obj-y				+= exfat/zs630kl/userdebug/
+else
+obj-y				+= exfat/zs630kl/user/
+endif

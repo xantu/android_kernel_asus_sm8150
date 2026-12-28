@@ -952,8 +952,7 @@ static int __cam_req_mgr_check_sync_req_is_ready(
 	struct cam_req_mgr_slot *slot)
 {
 	struct cam_req_mgr_core_link *sync_link = NULL;
-	struct cam_req_mgr_slot *sync_rd_slot = NULL;
-	int64_t req_id = 0, sync_req_id = 0;
+	int64_t req_id = 0;
 	int sync_slot_idx = 0, sync_rd_idx = 0, rc = 0;
 	int32_t sync_num_slots = 0;
 	uint64_t sync_frame_duration = 0;
@@ -967,9 +966,6 @@ static int __cam_req_mgr_check_sync_req_is_ready(
 	sync_link = link->sync_link;
 	req_id = slot->req_id;
 	sync_num_slots = sync_link->req.in_q->num_slots;
-	sync_rd_idx = sync_link->req.in_q->rd_idx;
-	sync_rd_slot = &sync_link->req.in_q->slot[sync_rd_idx];
-	sync_req_id = sync_rd_slot->req_id;
 
 	CAM_DBG(CAM_REQ,
 		"link_hdl %x req %lld frame_skip_flag %d ",
@@ -991,7 +987,7 @@ static int __cam_req_mgr_check_sync_req_is_ready(
 		sync_frame_duration = DEFAULT_FRAME_DURATION;
 
 	CAM_DBG(CAM_CRM,
-		"sync link %x last frame duration is %d ns",
+		"sync link %x last frame_duration is %d ns",
 		sync_link->link_hdl, sync_frame_duration);
 
 	if (link->initial_skip) {
@@ -1052,11 +1048,12 @@ static int __cam_req_mgr_check_sync_req_is_ready(
 		return -EAGAIN;
 	}
 
+	sync_rd_idx = sync_link->req.in_q->rd_idx;
 	if ((sync_link->req.in_q->slot[sync_slot_idx].status !=
 		CRM_SLOT_STATUS_REQ_APPLIED) &&
 		(((sync_slot_idx - sync_rd_idx + sync_num_slots) %
 		sync_num_slots) >= 1) &&
-		(sync_rd_slot->status !=
+		(sync_link->req.in_q->slot[sync_rd_idx].status !=
 		CRM_SLOT_STATUS_REQ_APPLIED)) {
 		CAM_DBG(CAM_CRM,
 			"Req: %lld [other link] not next req to be applied on link: %x",
@@ -1089,15 +1086,7 @@ static int __cam_req_mgr_check_sync_req_is_ready(
 		CAM_DBG(CAM_CRM,
 			"Req: %lld ready %d sync_ready %d, ignore sync link next SOF",
 			req_id, ready, sync_ready);
-
-		/*
-		 * Only skip the frames if current frame sync with
-		 * next frame of sync link.
-		 */
-		if (link->sof_timestamp - sync_link->sof_timestamp >
-			sync_frame_duration / 2)
-			link->sync_link_sof_skip = true;
-
+		link->sync_link_sof_skip = true;
 		return -EINVAL;
 	} else if (ready == false) {
 		CAM_DBG(CAM_CRM,

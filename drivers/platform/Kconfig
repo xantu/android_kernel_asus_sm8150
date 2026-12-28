@@ -12,3 +12,4 @@ source "drivers/platform/chrome/Kconfig"
 source "drivers/platform/msm/Kconfig"
 
 source "drivers/platform/xiaomi/Kconfig"
+source "drivers/platform/asus/Kconfig"

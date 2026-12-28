@@ -23,12 +23,16 @@
 #include <linux/qpnp/qpnp-pbs.h>
 #include <linux/qpnp/qpnp-revid.h>
 #include <linux/thermal.h>
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-#include <linux/syscalls.h>
-#endif
 #include "fg-core.h"
 #include "fg-reg.h"
 #include "fg-alg.h"
+//ASUS_BSP +++
+#include <linux/proc_fs.h>
+#include <linux/mm.h>
+#include <linux/syscalls.h>
+#include <linux/reboot.h>
+#include <linux/rtc.h>
+//ASUS_BSP ---
 
 #define FG_GEN4_DEV_NAME	"qcom,fg-gen4"
 #define TTF_AWAKE_VOTER		"fg_ttf_awake"
@@ -211,11 +215,16 @@
 #define MONOTONIC_SOC_v2_OFFSET		0
 #define FIRST_LOG_CURRENT_v2_WORD	471
 #define FIRST_LOG_CURRENT_v2_OFFSET	0
+//ASUS_BSP +++
+#define BATT_TYPE_ARA "3282423_asus_c11p1708_3150mah_averaged_masterslave_jul10th2018"
+#define QCOM3600 "alium_860_89032_0000_3600mah_sept24th2018"
+#define BATT_TYPE_KIRIN  "3742266_asus_c11p1806_4850mah_averaged_masterslave_dec13th2018"
 
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-#define DEFAULT_FFC_TERM_CURRENT	1500
-#endif
+extern void asus_extcon_set_fnode_name(struct extcon_dev *edev, const char *fname);
+extern int asus_extcon_set_state_sync(struct extcon_dev *edev, int cable_state);
+extern void asus_extcon_set_name(struct extcon_dev *edev, const char *fname);
 static struct fg_irq_info fg_irqs[FG_GEN4_IRQ_MAX];
+//ASUS_BSP ---
 
 /* DT parameters for FG device */
 struct fg_dt_props {
@@ -228,19 +237,11 @@ struct fg_dt_props {
 	bool	esr_calib_dischg;
 	bool	soc_hi_res;
 	bool	soc_scale_mode;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	bool	shutdown_delay_enable;
-	int	*dec_rate_seq;
-	int	dec_rate_len;
-#endif
 	int	cutoff_volt_mv;
 	int	empty_volt_mv;
 	int	sys_min_volt_mv;
 	int	cutoff_curr_ma;
 	int	sys_term_curr_ma;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	int	ffc_sys_term_curr_ma;
-#endif
 	int	delta_soc_thr;
 	int	vbatt_scale_thr_mv;
 	int	scale_timer_ms;
@@ -268,10 +269,6 @@ struct fg_dt_props {
 	int	ki_coeff_hi_chg;
 	int	ki_coeff_lo_med_chg_thr_ma;
 	int	ki_coeff_med_hi_chg_thr_ma;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	int	ffc_ki_coeff_lo_med_chg_thr_ma;
-	int	ffc_ki_coeff_med_hi_chg_thr_ma;
-#endif
 	int	ki_coeff_cutoff_gain;
 	int	ki_coeff_full_soc_dischg[2];
 	int	ki_coeff_soc[KI_COEFF_SOC_LEVELS];
@@ -298,37 +295,10 @@ struct fg_gen4_chip {
 	struct votable		*parallel_current_en_votable;
 	struct votable		*mem_attn_irq_en_votable;
 	struct work_struct	esr_calib_work;
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	struct work_struct	vbat_sync_work;
-#endif
 	struct work_struct	soc_scale_work;
 	struct alarm		esr_fast_cal_timer;
 	struct alarm		soc_scale_alarm_timer;
 	struct delayed_work	pl_enable_work;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	struct delayed_work	battery_authentic_work;
-	int			battery_authentic_result;
-#ifdef CONFIG_MACH_XIAOMI_NABU
-	int			battery_authentic_slave_result;
-	int			battery_chip_ok;
-	int			battery_chip_slave_ok;
-#endif
-	struct delayed_work	ds_romid_work;
-	unsigned char		ds_romid[8];
-#ifdef CONFIG_MACH_XIAOMI_NABU
-	unsigned char		ds_slave_romid[8];
-#endif
-	struct delayed_work	ds_status_work;
-	unsigned char		ds_status[8];
-#ifdef CONFIG_MACH_XIAOMI_NABU
-	unsigned char		ds_slave_status[8];
-#endif
-	struct delayed_work	ds_page0_work;
-	unsigned char		ds_page0[16];
-#ifdef CONFIG_MACH_XIAOMI_NABU
-	unsigned char		ds_slave_page0[16];
-#endif
-#endif
 	struct work_struct	pl_current_en_work;
 	struct completion	mem_attn;
 	struct mutex		soc_scale_lock;
@@ -369,10 +339,6 @@ struct fg_gen4_chip {
 	bool			vbatt_low;
 	bool			soc_scale_mode;
 	bool			chg_term_good;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	bool			fastcharge_mode_enabled;
-	bool			cold_thermal_support;
-#endif
 };
 
 struct bias_config {
@@ -381,15 +347,107 @@ struct bias_config {
 	int	bias_kohms;
 };
 
+//[+++]ASUS : Add debug log
+#define BAT_TAG "[BAT][BMS]"
+#define ERROR_TAG "[ERR]"
+#define BAT_DBG(fmt, ...) printk(KERN_INFO BAT_TAG " %s: " fmt, __func__, ##__VA_ARGS__)
+#define BAT_DBG_E(fmt, ...)  printk(KERN_ERR BAT_TAG " %s: " fmt, __func__, ##__VA_ARGS__)
+//[---]ASUS : Add debug log
+
+//[+++]ASUS : Add variables
+struct fg_gen4_chip *g_fgChip = NULL;
+struct fg_dev *g_fg = NULL;
+#define REPORT_CAPACITY_POLLING_TIME 180
+char battery_name[64] = "";
+extern int FV_JEITA_uV;
+//ASUS_BSP battery safety upgrade +++
+#define CYCLE_COUNT_DATA_MAGIC  0x85
+#define CYCLE_COUNT_FILE_NAME   "/batinfo/.bs"
+#define BAT_PERCENT_FILE_NAME   "/batinfo/Batpercentage"
+#define BAT_SAFETY_FILE_NAME   "/batinfo/bat_safety"
+#define CYCLE_COUNT_SD_FILE_NAME   "/sdcard/.bs"
+#define BAT_PERCENT_SD_FILE_NAME   "/sdcard/Batpercentage"
+#define BAT_CYCLE_SD_FILE_NAME   "/sdcard/Batcyclecount"
+#define CYCLE_COUNT_DATA_OFFSET  0x0
+#define FILE_OP_READ   0
+#define FILE_OP_WRITE   1
+#define	BATTERY_SAFETY_UPGRADE_TIME 1*60 // one hour
+
+static bool g_cyclecount_initialized = false;
+extern bool rtc_probe_done;
+static struct CYCLE_COUNT_DATA g_cycle_count_data = {
+    .magic = CYCLE_COUNT_DATA_MAGIC,
+    .cycle_count=0,
+    .battery_total_time = 0,
+    .high_vol_total_time = 0,
+    .high_temp_total_time = 0,
+    .high_temp_vol_time = 0,
+    .reload_condition = 0
+};
+struct delayed_work battery_safety_work;
+//ASUS_BSP battery safety upgrade ---
+
+//ASUS_BS battery health upgrade +++
+#define	BATTERY_HEALTH_UPGRADE_TIME 1 //ASUS_BS battery health upgrade
+#define	BATTERY_METADATA_UPGRADE_TIME 60 //ASUS_BS battery health upgrade
+#define BAT_HEALTH_DATA_OFFSET  0x0
+#define BAT_HEALTH_DATA_MAGIC  0x86
+#define BAT_HEALTH_DATA_BACKUP_MAGIC 0x87
+#define ZS630KL_DESIGNED_CAPACITY 4750 //mAh //Design Capcaity *0.95 = 4750
+#define BAT_HEALTH_DATA_FILE_NAME   "/batinfo/bat_health"
+#define BAT_HEALTH_DATA_SD_FILE_NAME   "/batinfo/.bh"
+#define BAT_HEALTH_START_LEVEL 70
+#define BAT_HEALTH_END_LEVEL 100
+static bool g_bathealth_initialized = false;
+static bool g_bathealth_trigger = false;
+static bool g_last_bathealth_trigger = false;
+static bool g_health_debug_enable = true;
+static bool g_health_upgrade_enable = true;
+static int g_health_upgrade_index = 0;
+static int g_health_upgrade_start_level = BAT_HEALTH_START_LEVEL;
+static int g_health_upgrade_end_level = BAT_HEALTH_END_LEVEL;
+static int g_health_upgrade_upgrade_time = BATTERY_HEALTH_UPGRADE_TIME;
+static int g_bat_health_avg;
+
+static struct BAT_HEALTH_DATA g_bat_health_data = {
+    .magic = BAT_HEALTH_DATA_MAGIC,
+    .bat_current = 0,
+    .bat_current_avg = 0,
+    .accumulate_time = 0,
+    .accumulate_current = 0,
+    .bat_health = 0
+};
+static struct BAT_HEALTH_DATA_BACKUP g_bat_health_data_backup[BAT_HEALTH_NUMBER_MAX] = {
+	{"", 0},
+	{"", 0},
+	{"", 0},
+	{"", 0},
+	{"", 0},
+	{"", 0},
+	{"", 0},
+	{"", 0},
+	{"", 0},
+	{"", 0},
+	{"", 0},
+	{"", 0},
+	{"", 0},
+	{"", 0},
+	{"", 0},
+	{"", 0},
+	{"", 0},
+	{"", 0},
+	{"", 0},
+	{"", 0},
+	{"", 0}
+};
+struct delayed_work battery_health_work;
+struct delayed_work battery_metadata_work;
+//ASUS_BS battery health upgrade ---
+//[---]ASUS : Add variables
 static int fg_gen4_debug_mask;
 module_param_named(
 	debug_mask, fg_gen4_debug_mask, int, 0600
 );
-
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-static bool is_batt_vendor_sunwoda;
-static bool is_batt_vendor_nvt;
-#endif
 
 static bool fg_profile_dump;
 module_param_named(
@@ -794,13 +852,6 @@ static int fg_gen4_get_battery_temp(struct fg_dev *fg, int *val)
 	int rc = 0;
 	u16 buf;
 
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	if (fg->batt_fake_temp != -EINVAL) {
-		*val = fg->batt_fake_temp;
-		pr_err("use fake batt temp =%d\n", fg->batt_fake_temp);
-		return 0;
-	}
-#endif
 	rc = fg_sram_read(fg, BATT_TEMP_WORD, BATT_TEMP_OFFSET, (u8 *)&buf,
 			2, FG_IMA_DEFAULT);
 	if (rc < 0) {
@@ -978,20 +1029,6 @@ static int fg_gen4_get_prop_capacity(struct fg_dev *fg, int *val)
 		return 0;
 	}
 
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	rc = fg_get_msoc(fg, &msoc);
-	if (rc < 0)
-		return rc;
-
-	if (fg->empty_restart_fg && (msoc == 0))
-		msoc = EMPTY_REPORT_SOC;
-
-	if (chip->dt.linearize_soc && fg->delta_soc > 0)
-		*val = fg->maint_soc;
-	else
-		*val = msoc;
-#endif
-
 	if (chip->soc_scale_mode) {
 		mutex_lock(&chip->soc_scale_lock);
 		*val = chip->soc_scale_msoc;
@@ -1042,48 +1079,6 @@ static int fg_gen4_get_prop_capacity_raw(struct fg_gen4_chip *chip, int *val)
 
 	return 0;
 }
-
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-static int fg_gen4_get_prop_soc_decimal_rate(struct fg_gen4_chip *chip, int *val)
-{
-	struct fg_dev *fg = &chip->fg;
-	int i, soc, rc = 0;
-
-	rc = fg_gen4_get_prop_capacity(fg, &soc);
-	if (rc < 0) {
-		pr_err("Failed to get battery capacity, rc=%d\n", rc);
-		return 0;
-	}
-
-	for (i = 0; i < chip->dt.dec_rate_len; i += 2) {
-		if (soc < chip->dt.dec_rate_seq[i]) {
-			*val = chip->dt.dec_rate_seq[i - 1];
-			return 0;
-		}
-	}
-
-	*val = chip->dt.dec_rate_seq[chip->dt.dec_rate_len - 1];
-
-	return 0;
-}
-
-static int fg_gen4_get_prop_soc_decimal(struct fg_gen4_chip *chip, int *val)
-{
-	int rc;
-	int soc_decimal, soc_decimal_rate;
-
-	union power_supply_propval pval = {0,};
-
-	rc = fg_gen4_get_prop_capacity_raw(chip, &pval.intval);
-	soc_decimal = pval.intval % 100;
-	rc = fg_gen4_get_prop_soc_decimal_rate(chip, &soc_decimal_rate);
-	if (soc_decimal + soc_decimal_rate >= 100)
-		soc_decimal -= soc_decimal_rate;
-
-	*val = soc_decimal;
-	return rc;
-}
-#endif
 
 static inline void get_esr_meas_current(int curr_ma, u8 *val)
 {
@@ -1581,7 +1576,7 @@ static int fg_gen4_adjust_ki_coeff_full_soc(struct fg_gen4_chip *chip,
 						int batt_temp)
 {
 	struct fg_dev *fg = &chip->fg;
-	int rc, ki_coeff_full_soc_norm = 0, ki_coeff_full_soc_low = 0;
+	int rc, ki_coeff_full_soc_norm, ki_coeff_full_soc_low;
 	u8 val;
 
 	if ((batt_temp < 0) ||
@@ -1714,6 +1709,24 @@ static int fg_gen4_adjust_ki_coeff_dischg(struct fg_dev *fg)
 	return 0;
 }
 
+//ASUS_BSP +++
+#define ID_TOLERANCE		15
+#define BATT_ID_CRITERIA	51000
+bool ATD_Is_battID_within_range(int battID_criteria)
+{
+	int delta = abs(battID_criteria - g_fgChip->fg.batt_id_ohms);
+	int range = battID_criteria * (ID_TOLERANCE) / 100;
+	bool result = false;
+
+	result = (delta <= range);
+
+	BAT_DBG("batt id(%d) is%s within %d k range\n ", g_fgChip->fg.batt_id_ohms, result ? "" : " not",
+		battID_criteria / 1000);
+
+	return result;
+}
+//ASUS_BSP ---
+
 static int fg_gen4_slope_limit_config(struct fg_gen4_chip *chip, int batt_temp)
 {
 	struct fg_dev *fg = &chip->fg;
@@ -1801,10 +1814,6 @@ static int fg_gen4_rapid_soc_config(struct fg_gen4_chip *chip, bool en)
 	return 0;
 }
 
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-int retry_batt_profile;
-#define BATT_PROFILE_RETRY_COUNT_MAX 5
-#endif
 static int fg_gen4_get_batt_profile(struct fg_dev *fg)
 {
 	struct fg_gen4_chip *chip = container_of(fg, struct fg_gen4_chip, fg);
@@ -1824,72 +1833,8 @@ static int fg_gen4_get_batt_profile(struct fg_dev *fg)
 					fg->batt_id_ohms / 1000,
 					chip->batt_age_level, &avail_age_level);
 	else
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	{
-		profile_node = ERR_PTR(-ENXIO);
-		/* if cmdline battery profile vendor is passed to fg driver, use cmdline result */
-		if (is_batt_vendor_sunwoda && !fg->profile_already_find) {
-			pr_err("is_batt_vendor_sunwoda is %d\n", is_batt_vendor_sunwoda);
-			fg->profile_already_find = true;
-#ifdef CONFIG_MACH_XIAOMI_NABU
-			profile_node = of_batterydata_get_best_profile(batt_node, // comment for git
-					fg->batt_id_ohms / 1000, "K82_sunwoda_8720mah");
-#else
-			profile_node = of_batterydata_get_best_profile(batt_node, // comment for git
-					fg->batt_id_ohms / 1000, "J20S_sunwoda_5160mah");
-#endif
-		} else if (is_batt_vendor_nvt && !fg->profile_already_find) {
-			pr_err("is_batt_vendor_nvt is %d\n", is_batt_vendor_nvt);
-			fg->profile_already_find = true;
-			profile_node = of_batterydata_get_best_profile(batt_node, // comment for git
-					fg->batt_id_ohms / 1000, "J20S_nvt_5160mah");
-		} else {
-			pr_err("cmdline of batt profile is not defined, read page0 to reload file\n");
-		}
-		// the battery is xiaomi's batt; FC code, custom id
-		if ((chip->ds_romid[0] == 0x9F) && ((chip->ds_romid[5] & 0xF0) == 0xF0)
-				&& (chip->ds_romid[6] == 04) && !fg->profile_already_find) {
-			if ((chip->ds_page0[0] == 'S') || (chip->ds_page0[0] == 'X')) {
-#ifdef CONFIG_MACH_XIAOMI_NABU
-				profile_node = of_batterydata_get_best_profile(batt_node, // comment for git
-					fg->batt_id_ohms / 1000, "K82_sunwoda_8720mah");
-#else
-				profile_node = of_batterydata_get_best_profile(batt_node, // comment for git
-					fg->batt_id_ohms / 1000, "J20S_sunwoda_5160mah");
-#endif
-			} else if ((chip->ds_page0[0] == 'N') || (chip->ds_page0[0] == 'A')) {
-				profile_node = of_batterydata_get_best_profile(batt_node, // comment for git
-					fg->batt_id_ohms / 1000, "J20S_nvt_5160mah");
-			} else {
-				retry_batt_profile++;
-			}
-		} else if (!fg->profile_already_find) {
-			retry_batt_profile++;
-		}
-
-		if (retry_batt_profile < BATT_PROFILE_RETRY_COUNT_MAX
-				&& !fg->profile_already_find) {
-			if (profile_node == ERR_PTR(-ENXIO)) {
-				pr_warn("verifty battery fail. recheck after, retry:%d\n",
-					retry_batt_profile);
-				schedule_delayed_work(&fg->profile_load_work, 500);
-			}
-		} else if (!fg->profile_already_find) {
-#ifdef CONFIG_MACH_XIAOMI_NABU
-				pr_warn("verifty battery fail. use default profile K82_sunwoda_8720mah\n");
-				profile_node = of_batterydata_get_best_profile(batt_node, // comment for git
-						fg->batt_id_ohms / 1000, "K82_sunwoda_8720mah");
-#else
-				pr_warn("verifty battery fail. use default profile J20S_nvt_5160mah\n");
-				profile_node = of_batterydata_get_best_profile(batt_node, // comment for git
-						fg->batt_id_ohms / 1000, "J20S_nvt_5160mah");
-#endif
-		}
-	}
-#else
 		profile_node = of_batterydata_get_best_profile(batt_node,
-					fg->batt_id_ohms / 1000, NULL);
-#endif
+					fg->batt_id_ohms / 1000, BATT_TYPE_KIRIN); //ASUS_BSP
 	if (IS_ERR(profile_node))
 		return PTR_ERR(profile_node);
 
@@ -1948,46 +1893,12 @@ static int fg_gen4_get_batt_profile(struct fg_dev *fg)
 		fg->bp.fastchg_curr_ma = -EINVAL;
 	}
 
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	rc = of_property_read_u32(profile_node, "qcom,ffc-low-temp-term-current-ma",
-			&fg->bp.ffc_low_temp_term_curr_ma);
-	if (rc < 0) {
-		pr_err("battery system current unavailable, rc:%d\n", rc);
-		fg->bp.ffc_low_temp_term_curr_ma = -DEFAULT_FFC_TERM_CURRENT;
-	}
-
-	rc = of_property_read_u32(profile_node, "qcom,ffc-high-temp-term-current-ma",
-			&fg->bp.ffc_high_temp_term_curr_ma);
-	if (rc < 0) {
-		pr_err("battery system current unavailable, rc:%d\n", rc);
-		fg->bp.ffc_high_temp_term_curr_ma = -DEFAULT_FFC_TERM_CURRENT;
-	}
-#endif
-
 	rc = of_property_read_u32(profile_node, "qcom,fg-cc-cv-threshold-mv",
 			&fg->bp.vbatt_full_mv);
 	if (rc < 0) {
 		pr_err("battery cc_cv threshold unavailable, rc:%d\n", rc);
 		fg->bp.vbatt_full_mv = -EINVAL;
 	}
-
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	rc = of_property_read_u32(profile_node, "qcom,fg-ffc-cc-cv-threshold-mv",
-			&fg->bp.ffc_vbatt_full_mv);
-	if (rc < 0) {
-		pr_err("battery ffc cc_cv threshold unavailable, rc:%d\n", rc);
-		fg->bp.ffc_vbatt_full_mv = -EINVAL;
-	}
-#endif
-
-	rc = of_property_read_u32(profile_node, "qcom,nom-batt-capacity-mah",
-			&fg->bp.nom_cap_uah);
-	if (rc < 0) {
-		pr_err("battery nominal capacity unavailable, rc:%d\n", rc);
-		fg->bp.nom_cap_uah = -EINVAL;
-	}
-#endif
 
 	if (of_find_property(profile_node, "qcom,therm-coefficients", &len)) {
 		len /= sizeof(u32);
@@ -2324,6 +2235,7 @@ static bool is_profile_load_required(struct fg_gen4_chip *chip)
 		return false;
 	}
 
+	pr_info("%s PROFILE_INTEGRITY_WORD = %x", __func__, val);//ASUS_BSP for debug
 	/* Check if integrity bit is set */
 	if (val & PROFILE_LOAD_BIT) {
 		fg_dbg(fg, FG_STATUS, "Battery profile integrity bit is set\n");
@@ -2384,7 +2296,23 @@ static bool is_profile_load_required(struct fg_gen4_chip *chip)
 	}
 	return true;
 }
-
+//ASUS_BSP battery safety upgrade +++
+static void set_full_charging_voltage(void)
+{
+	BAT_DBG("%s run\n",__func__);
+	if(0 == g_cycle_count_data.reload_condition){
+		//fg_set_constant_chg_voltage(g_fg, 4330 * 1000); //fg-cc-cv-threshold-mv
+		//FV_JEITA_uV = 4360000;    //full votage
+	}else if(1 == g_cycle_count_data.reload_condition){
+		fg_set_constant_chg_voltage(g_fg, 4300 * 1000);
+		FV_JEITA_uV = 4310000;
+	}else if(2 == g_cycle_count_data.reload_condition){
+		fg_set_constant_chg_voltage(g_fg, 4250 * 1000);
+		FV_JEITA_uV = 4260000;
+	}
+	BAT_DBG("%s FV_JEITA_uV=%d uV\n",__func__, FV_JEITA_uV);
+}
+//ASUS_BSP battery safety upgrade ---
 #define SOC_READY_WAIT_TIME_MS	1000
 static int qpnp_fg_gen4_load_profile(struct fg_gen4_chip *chip)
 {
@@ -2696,6 +2624,7 @@ done:
 
 	schedule_delayed_work(&chip->ttf->ttf_work, msecs_to_jiffies(10000));
 	fg_dbg(fg, FG_STATUS, "profile loaded successfully");
+	pr_info("%s profile loaded successfully", __func__);//ASUS_BSP for debug
 out:
 	if (!chip->esr_fast_calib || is_debug_batt_id(fg)) {
 		/* If it is debug battery, then disable ESR fast calibration */
@@ -2842,6 +2771,792 @@ static int fg_gen4_esr_soh_update(struct fg_dev *fg)
 	return 0;
 }
 
+//ASUS_BSP battery safety upgrade +++
+static void init_battery_safety(struct fg_dev *fg)
+{
+	fg->condition1_battery_time = BATTERY_USE_TIME_CONDITION1;
+	fg->condition2_battery_time = BATTERY_USE_TIME_CONDITION2;
+	fg->condition1_cycle_count = CYCLE_COUNT_CONDITION1;
+	fg->condition2_cycle_count = CYCLE_COUNT_CONDITION2;
+	fg->condition1_temp_vol_time = HIGH_TEMP_VOL_TIME_CONDITION1;
+	fg->condition2_temp_vol_time = HIGH_TEMP_VOL_TIME_CONDITION2;
+	fg->condition1_temp_time = HIGH_TEMP_TIME_CONDITION1;
+	fg->condition2_temp_time = HIGH_TEMP_TIME_CONDITION2;
+	fg->condition1_vol_time = HIGH_VOL_TIME_CONDITION1;
+	fg->condition2_vol_time = HIGH_VOL_TIME_CONDITION2;
+}
+
+static int file_op(const char *filename, loff_t offset, char *buf, int length, int operation)
+{
+	int filep;
+	mm_segment_t old_fs;
+
+	old_fs = get_fs();
+	set_fs(KERNEL_DS);
+
+	if(FILE_OP_READ == operation)
+		filep= sys_open(filename, O_RDONLY | O_CREAT | O_SYNC, 0666);
+	else if(FILE_OP_WRITE == operation)
+		filep= sys_open(filename, O_RDWR | O_CREAT | O_SYNC, 0666);
+	else {
+		pr_err("Unknown partition op err!\n");
+		return -1;
+	}
+	if(filep < 0) {
+		pr_err("open %s err! error code:%d\n", filename, filep);
+		set_fs(old_fs);
+		return -1;
+	}
+   else
+        fg_dbg(g_fg, FG_STATUS, "open %s success!\n", filename);
+
+	sys_lseek(filep, offset, SEEK_SET);
+	if(FILE_OP_READ == operation)
+		sys_read(filep, buf, length);
+	else if(FILE_OP_WRITE == operation) {
+		sys_write(filep, buf, length);
+		sys_fsync(filep);
+	}
+	sys_close(filep);
+	set_fs(old_fs);
+	return length;
+}
+
+static int backup_bat_percentage(void)
+{
+	char buf[5]={0};
+	int bat_percent, rc;
+
+	if(0 == g_cycle_count_data.reload_condition){
+		bat_percent = 0;
+	}else if(1 == g_cycle_count_data.reload_condition){
+		bat_percent = 95;
+	}else if(2 == g_cycle_count_data.reload_condition){
+		bat_percent = 90;
+	}
+	sprintf(buf, "%d\n", bat_percent);
+	BAT_DBG("bat_percent=%d;reload_condition=%d\n", bat_percent, g_cycle_count_data.reload_condition);	
+
+	rc = file_op(BAT_PERCENT_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+		(char *)&buf, sizeof(char), FILE_OP_WRITE);
+	if(rc<0)
+		pr_err("%s:Write file:%s err!\n", __FUNCTION__, BAT_PERCENT_FILE_NAME);
+
+	return rc;
+}
+
+#if 0
+static int backup_bat_cyclecount(void)
+{
+	char buf[30]={0};
+	int rc;
+
+	sprintf(buf, "%d\n", g_cycle_count_data.cycle_count);
+	BAT_DBG("cycle_count=%d\n", g_cycle_count_data.cycle_count);	
+
+	rc = file_op(BAT_CYCLE_SD_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+		(char *)&buf, sizeof(char)*30, FILE_OP_WRITE);
+	if(rc<0)
+		pr_err("%s:Write file:%s err!\n", __FUNCTION__, BAT_CYCLE_SD_FILE_NAME);
+
+
+	BAT_DBG("Done! rc(%d)\n",rc);
+	return rc;
+}
+#endif
+
+static int backup_bat_safety(void)
+{
+	char buf[70]={0};
+	int rc;
+
+	sprintf(buf, "%lu,%d,%lu,%lu,%lu\n", 
+		g_cycle_count_data.battery_total_time, 
+		g_cycle_count_data.cycle_count, 
+		g_cycle_count_data.high_temp_total_time, 
+		g_cycle_count_data.high_vol_total_time,
+		g_cycle_count_data.high_temp_vol_time);		
+
+	rc = file_op(BAT_SAFETY_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+		(char *)&buf, sizeof(char)*70, FILE_OP_WRITE);
+	if(rc<0)
+		pr_err("%s:Write file:%s err!\n", __FUNCTION__, BAT_SAFETY_FILE_NAME);
+
+	return rc;
+}
+
+static int init_batt_cycle_count_data(void)
+{
+	int rc = 0;
+	struct CYCLE_COUNT_DATA buf;
+
+	/* Read cycle count data from emmc */
+	rc = file_op(CYCLE_COUNT_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+		(char*)&buf, sizeof(struct CYCLE_COUNT_DATA), FILE_OP_READ);
+	if(rc < 0) {
+		pr_err("Read cycle count file failed!\n");
+		return rc;
+	}
+
+	/* Check data validation */
+	if(buf.magic != CYCLE_COUNT_DATA_MAGIC) {
+		pr_err("data validation!\n");
+		file_op(CYCLE_COUNT_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+		(char*)&g_cycle_count_data, sizeof(struct CYCLE_COUNT_DATA), FILE_OP_WRITE);
+		return -1;
+	}else {
+		/* Update current value */
+		BAT_DBG("Update current value!\n");
+		g_cycle_count_data.cycle_count = buf.cycle_count;
+		g_cycle_count_data.high_temp_total_time = buf.high_temp_total_time;
+		g_cycle_count_data.high_temp_vol_time = buf.high_temp_vol_time;
+		g_cycle_count_data.high_vol_total_time = buf.high_vol_total_time;
+		g_cycle_count_data.reload_condition = buf.reload_condition;
+		g_cycle_count_data.battery_total_time = buf.battery_total_time;
+
+		rc = backup_bat_percentage();
+		if(rc < 0){
+			pr_err("backup_bat_percentage failed!\n");
+			return -1;
+		}
+
+#if 0
+		rc = backup_bat_cyclecount();
+		if(rc < 0){
+			pr_err("backup_bat_cyclecount failed!\n");
+			return -1;
+		}
+#endif
+
+		rc = backup_bat_safety();
+		if(rc < 0){
+			pr_err("backup_bat_cyclecount failed!\n");
+			return -1;
+		}
+
+		BAT_DBG("cycle_count=%d;reload_condition=%d;high_temp_total_time=%lu;high_temp_vol_time=%lu;high_vol_total_time=%lu;battery_total_time=%lu\n",
+			buf.cycle_count,buf.reload_condition, buf.high_temp_total_time,buf.high_temp_vol_time,buf.high_vol_total_time,buf.battery_total_time);
+	}
+	BAT_DBG("Cycle count data initialize success!\n");
+	g_cyclecount_initialized = true;
+	set_full_charging_voltage();
+	printk(KERN_ERR "%s ---\n", __func__);
+	return 0;
+}
+
+extern int batt_safety_csc_backup(void);
+static void write_back_cycle_count_data(void)
+{
+	int rc;
+
+	backup_bat_percentage();
+	//backup_bat_cyclecount();
+	backup_bat_safety();
+	//batt_safety_csc_backup();
+	
+	rc = file_op(CYCLE_COUNT_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+		(char *)&g_cycle_count_data, sizeof(struct CYCLE_COUNT_DATA), FILE_OP_WRITE);
+	if(rc<0)
+		pr_err("%s:Write file:%s err!\n", __FUNCTION__, CYCLE_COUNT_FILE_NAME);
+}
+
+#if 0
+static void reload_battery_profile(struct fg_chip *chip){
+	int rc;
+	
+	rc = fg_get_batt_profile(g_fgChip);
+	if (rc < 0) {
+		g_fgChip->soc_reporting_ready = true;
+		pr_err("Error in getting battery profile, rc:%d\n", rc);
+		//return IRQ_HANDLED;
+	}
+
+	clear_battery_profile(g_fgChip);
+	schedule_delayed_work(&g_fgChip->profile_load_work, 0);
+}
+#endif
+
+static void asus_reload_battery_profile(struct fg_dev *fg, int value){
+
+	//save current status
+	write_back_cycle_count_data();
+
+	//reloade battery
+	//reload_battery_profile(chip);
+	set_full_charging_voltage();
+
+	BAT_DBG("!!new profile is value=%d\n",value);
+}
+
+static void asus_judge_reload_condition(struct fg_dev *fg)
+{
+	int temp_condition = 0;
+	int cycle_count = 0;
+	bool full_charge;
+	unsigned long local_high_vol_time = g_cycle_count_data.high_vol_total_time;
+	unsigned long local_high_temp_time = g_cycle_count_data.high_temp_total_time;
+	//unsigned long local_high_temp_vol_time = g_cycle_count_data.high_temp_vol_time;
+	unsigned long local_battery_total_time = g_cycle_count_data.battery_total_time;
+
+	temp_condition = g_cycle_count_data.reload_condition;
+	BAT_DBG("%s +. temp_condition : %d", __func__, temp_condition);
+	if(temp_condition >= 2){ //if condition=2 will return
+		return ;
+	}
+	//only full charger can load new profile
+	full_charge = fg->charge_done;
+	if(!full_charge)
+		return ;
+
+	//1.judge battery using total time
+	if(local_battery_total_time >= fg->condition2_battery_time){
+		g_cycle_count_data.reload_condition = 2;
+		goto DONE;
+	}else if(local_battery_total_time >= fg->condition1_battery_time &&
+		local_battery_total_time < fg->condition2_battery_time){
+		g_cycle_count_data.reload_condition = 1;
+	}
+
+	//2. judge battery cycle count
+	cycle_count = g_cycle_count_data.cycle_count;
+#if 0 //disable reloade condition with cycle_count
+	if(cycle_count >= chip->condition2_cycle_count){
+		g_cycle_count_data.reload_condition = 2;
+		goto DONE;
+	}else if(cycle_count >= chip->condition1_cycle_count &&
+		cycle_count < chip->condition2_cycle_count){
+		g_cycle_count_data.reload_condition = 1;
+	}
+#endif
+#if 0 //disable reloade condition with high_temp_vol
+	//3. judge high temp and voltage condition
+	if(local_high_temp_vol_time >= fg->condition2_temp_vol_time){
+		g_cycle_count_data.reload_condition = 2;
+		goto DONE;
+	}else if(local_high_temp_vol_time >= fg->condition1_temp_vol_time &&
+		local_high_temp_vol_time < fg->condition2_temp_vol_time){
+		g_cycle_count_data.reload_condition = 1;
+	}
+#endif
+
+	//4. judge high temp condition
+	if(local_high_temp_time >= fg->condition2_temp_time){
+		g_cycle_count_data.reload_condition = 2;
+		goto DONE;
+	}else if(local_high_temp_time >= fg->condition1_temp_time &&
+		local_high_temp_time < fg->condition2_temp_time){
+		g_cycle_count_data.reload_condition = 1;
+	}
+
+	//5. judge high voltage condition
+	if(local_high_vol_time >= fg->condition2_vol_time){
+		g_cycle_count_data.reload_condition = 2;
+		goto DONE;
+	}else if(local_high_vol_time >= fg->condition1_vol_time &&
+		local_high_vol_time < fg->condition2_vol_time){
+		g_cycle_count_data.reload_condition = 1;
+	}
+
+DONE:
+	BAT_DBG("%s +. g_data : %d", __func__, g_cycle_count_data.reload_condition);
+	if(temp_condition != g_cycle_count_data.reload_condition)
+		asus_reload_battery_profile(fg, g_cycle_count_data.reload_condition);
+
+}
+
+unsigned long last_battery_total_time = 0;
+unsigned long last_high_temp_time = 0;
+unsigned long last_high_vol_time = 0;
+unsigned long last_high_temp_vol_time = 0;
+extern unsigned long asus_qpnp_rtc_read_time(void);
+
+static void calculation_time_fun(int type)
+{
+	unsigned long now_time;
+	unsigned long temp_time = 0;
+
+	now_time = asus_qpnp_rtc_read_time();
+	if(now_time < 0){
+		pr_err("asus read rtc time failed!\n");
+		return ;
+	}
+
+	switch(type){
+		case TOTOL_TIME_CAL_TYPE:
+			if(0 == last_battery_total_time){
+				last_battery_total_time = now_time;
+				BAT_DBG("now_time=%lu;last_battery_total_time=%lu\n", now_time, g_cycle_count_data.battery_total_time);
+			}else{
+				temp_time = now_time - last_battery_total_time;
+				if(temp_time > 0)
+					g_cycle_count_data.battery_total_time += temp_time;
+				last_battery_total_time = now_time;
+			}
+		break;
+
+		case HIGH_VOL_CAL_TYPE:
+			if(0 == last_high_vol_time){
+				last_high_vol_time = now_time;
+				BAT_DBG("now_time=%lu;high_vol_total_time=%lu\n", now_time, g_cycle_count_data.high_vol_total_time);
+			}else{
+				temp_time = now_time - last_high_vol_time;
+				if(temp_time > 0)
+					g_cycle_count_data.high_vol_total_time += temp_time;
+				last_high_vol_time = now_time;
+			}
+		break;
+
+		case HIGH_TEMP_CAL_TYPE:
+			if(0 == last_high_temp_time){
+				last_high_temp_time = now_time;
+				BAT_DBG("now_time=%lu;high_temp_total_time=%lu\n", now_time, g_cycle_count_data.high_temp_total_time);
+			}else{
+				temp_time = now_time - last_high_temp_time;
+				if(temp_time > 0)
+					g_cycle_count_data.high_temp_total_time += temp_time;
+				last_high_temp_time = now_time;
+			}
+		break;
+
+		case HIGH_TEMP_VOL_CAL_TYPE:
+			if(0 == last_high_temp_vol_time){
+				last_high_temp_vol_time = now_time;
+				BAT_DBG("now_time=%lu;high_temp_vol_time=%lu\n", now_time, g_cycle_count_data.high_temp_vol_time);
+			}else{
+				temp_time = now_time - last_high_temp_vol_time;
+				if(temp_time > 0)
+					g_cycle_count_data.high_temp_vol_time += temp_time;
+				last_high_temp_vol_time = now_time;
+			}
+		break;
+	}
+}
+
+#if 0
+static void calculation_battery_time_fun(unsigned long time)
+{
+	static unsigned long last_time = 0;
+	unsigned long count_time = 0;
+
+	if(last_time > 0){
+		count_time = ((time-last_time)>0) ? (time-last_time):0;
+		g_cycle_count_data.battery_total_time += count_time;
+		last_time = time;
+		return ;
+	}
+
+	if(g_cycle_count_data.battery_total_time <= time){
+		 g_cycle_count_data.battery_total_time = time;
+	}else{//add up time when pull out the battery
+		g_cycle_count_data.battery_total_time += time;
+	}
+	BAT_DBG("time=%lu;battery_total_time=%lu\n", time,g_cycle_count_data.battery_total_time);
+	last_time = time;
+}
+#endif 
+
+#define FULL_CYCLE_THRESH 95
+static void get_asus_cycle_count(int *count)
+{
+	int i, cycle_count_file, cycle_count_sd;
+	int count_all = 0;
+	static int cycle_count_sd_old = -1;
+
+	cycle_count_file = *count;
+	
+	for (i = 0; i < BUCKET_COUNT; i++) {
+		count_all += g_fgChip->counter->count[i];
+	}
+
+	cycle_count_sd = count_all*100/BUCKET_COUNT/FULL_CYCLE_THRESH;
+
+	if(cycle_count_sd_old == -1){ //initail cycle_count_sd_old when reboot
+		cycle_count_sd_old = cycle_count_sd;
+	}
+
+    BAT_DBG("%d, %d, %d, %d", cycle_count_file, cycle_count_sd, count_all, cycle_count_sd_old);
+    
+	if(cycle_count_file >= cycle_count_sd_old){
+		if(cycle_count_sd > cycle_count_sd_old){
+			cycle_count_file += (cycle_count_sd - cycle_count_sd_old);
+		}		
+	}else{
+		cycle_count_file = cycle_count_sd;
+	}
+	
+	*count = cycle_count_file;
+	cycle_count_sd_old = cycle_count_sd;
+}
+
+static int write_test_value = 0;
+static void update_battery_safe(struct fg_dev *fg)
+{
+	int rc;
+	int temp;
+	int capacity;
+	unsigned long now_time;
+
+	BAT_DBG_E("%s +", __func__);
+
+	if(rtc_probe_done != true){
+		pr_err("rtc probe is not ready");
+		return;
+	}
+
+	if(g_cyclecount_initialized != true){
+		rc = init_batt_cycle_count_data();
+		if(rc < 0){
+			pr_err("cyclecount is not initialized");
+			return;
+		}
+	}
+	
+	rc = fg_gen4_get_battery_temp(fg, &temp);
+	if (rc < 0) {
+		pr_err("Error in getting battery temp, rc=%d\n", rc);
+		return;
+	}
+
+	rc = fg_gen4_get_prop_capacity(fg, &capacity);
+	if (rc < 0) {
+		pr_err("Error in getting capacity, rc=%d\n", rc);
+		return;
+	}
+
+	get_asus_cycle_count(&g_cycle_count_data.cycle_count);
+	
+	now_time = asus_qpnp_rtc_read_time();
+
+	if(now_time < 0){
+		pr_err("asus read rtc time failed!\n");
+		return ;
+	}
+
+#if 0
+	if(write_test_value != 1){ //skip battery time test
+		calculation_battery_time_fun(now_time);
+	}
+#endif
+	calculation_time_fun(TOTOL_TIME_CAL_TYPE);
+
+	if(capacity == FULL_CAPACITY_VALUE){
+		calculation_time_fun(HIGH_VOL_CAL_TYPE);	
+	}else{
+		last_high_vol_time = 0; //exit high vol
+	}
+
+	if(temp >= HIGHER_TEMP){
+		calculation_time_fun(HIGH_TEMP_CAL_TYPE);
+	}else{
+		last_high_temp_time = 0; //exit high temp
+	}
+
+	if(temp >= HIGH_TEMP && capacity == FULL_CAPACITY_VALUE){
+		calculation_time_fun(HIGH_TEMP_VOL_CAL_TYPE);
+	}else{
+		last_high_temp_vol_time = 0; //exit high temp and vol
+	}
+
+	asus_judge_reload_condition(fg);
+	write_back_cycle_count_data();
+}
+
+void battery_safety_upgrade_data_polling(int time) {
+	cancel_delayed_work(&battery_safety_work);
+	schedule_delayed_work(&battery_safety_work, time * HZ);
+}
+
+void battery_safety_worker(struct work_struct *work)
+{
+	update_battery_safe(g_fg);
+	battery_safety_upgrade_data_polling(BATTERY_SAFETY_UPGRADE_TIME); // update each hour
+}
+//ASUS_BSP battery safety upgrade ---
+
+//ASUS_BS battery health upgrade +++
+static void battery_health_data_reset(void){
+	g_bat_health_data.bat_current = 0;
+	g_bat_health_data.bat_current_avg = 0;
+	g_bat_health_data.accumulate_time = 0;
+	g_bat_health_data.accumulate_current = 0;
+	g_bat_health_data.start_time = 0;
+	g_bat_health_data.end_time = 0;
+	g_bathealth_trigger = false;
+	g_last_bathealth_trigger = false;
+}
+extern int batt_health_csc_backup(void);
+static int restore_bat_health(void)
+{
+	int i=0, rc = 0, count =0;
+
+	memset(&g_bat_health_data_backup,0,sizeof(struct BAT_HEALTH_DATA_BACKUP)*BAT_HEALTH_NUMBER_MAX);
+
+	/* Read cycle count data from emmc */
+	rc = file_op(BAT_HEALTH_DATA_FILE_NAME, BAT_HEALTH_DATA_OFFSET,
+		(char*)&g_bat_health_data_backup, sizeof(struct BAT_HEALTH_DATA_BACKUP)*BAT_HEALTH_NUMBER_MAX, FILE_OP_READ);
+	if(rc < 0) {
+		pr_err("Read bat health file failed!\n");
+		return -1;
+	}
+
+	for(i=1; i<BAT_HEALTH_NUMBER_MAX;i++){
+		BAT_DBG("%s %d",g_bat_health_data_backup[i].date, g_bat_health_data_backup[i].health);
+
+		if(g_bat_health_data_backup[i].health!=0){
+			count++;
+		}
+	}
+
+	if(count >= BAT_HEALTH_NUMBER_MAX-1){
+		g_health_upgrade_index = BAT_HEALTH_NUMBER_MAX-1;
+		g_bat_health_data_backup[0].health = BAT_HEALTH_NUMBER_MAX-1;
+	}
+    
+   	BAT_DBG("index(%d)\n", g_bat_health_data_backup[0].health);
+
+	g_health_upgrade_index = g_bat_health_data_backup[0].health;
+	g_bathealth_initialized = true;
+
+	batt_health_csc_backup();
+	//batt_safety_csc_backup();
+	return 0;
+}
+
+static void resequencing_bat_health_data(void){
+    int i;
+
+    for(i=1; i < BAT_HEALTH_NUMBER_MAX-1 ; i++){
+        memcpy(&g_bat_health_data_backup[i], &g_bat_health_data_backup[i+1], sizeof(struct BAT_HEALTH_DATA_BACKUP));
+    }
+}
+
+static int backup_bat_health(void)
+{
+	int bat_health, rc;
+	struct timespec ts;
+	struct rtc_time tm;
+	int health_t;
+	int count=0, i=0;
+	unsigned long long bat_health_accumulate=0;
+	
+	getnstimeofday(&ts);
+	rtc_time_to_tm(ts.tv_sec,&tm);
+
+	bat_health = g_bat_health_data.bat_health;
+
+	if(g_health_upgrade_index >= BAT_HEALTH_NUMBER_MAX-1){
+        g_health_upgrade_index = BAT_HEALTH_NUMBER_MAX-1;
+	}else{
+		g_health_upgrade_index++;
+	}
+
+	if(g_health_upgrade_index >= BAT_HEALTH_NUMBER_MAX-1){
+		resequencing_bat_health_data();
+	}
+    
+	sprintf(g_bat_health_data_backup[g_health_upgrade_index].date, "%d-%02d-%02d %02d:%02d:%02d", tm.tm_year+1900,tm.tm_mon+1, tm.tm_mday,tm.tm_hour,tm.tm_min,tm.tm_sec);
+	g_bat_health_data_backup[g_health_upgrade_index].health = bat_health;
+	g_bat_health_data_backup[0].health = g_health_upgrade_index;
+
+	BAT_DBG("===== Health history ====\n");
+	for(i=1;i<BAT_HEALTH_NUMBER_MAX;i++){
+		if(g_bat_health_data_backup[i].health!=0){
+			count++;
+			bat_health_accumulate += g_bat_health_data_backup[i].health;
+			BAT_DBG("%s %02d:%d\n",__FUNCTION__,i,g_bat_health_data_backup[i].health);
+		}
+	}
+	BAT_DBG(" ========================\n");
+	if(count==0){
+		BAT_DBG("battery health value is empty\n");
+		return -1;
+	}
+	health_t = bat_health_accumulate*10/count;
+	g_bat_health_avg = (int)(health_t + 5)/10;
+	g_bat_health_data_backup[g_health_upgrade_index].health = g_bat_health_avg;
+
+	rc = file_op(BAT_HEALTH_DATA_FILE_NAME, BAT_HEALTH_DATA_OFFSET,
+		(char *)&g_bat_health_data_backup, sizeof(struct BAT_HEALTH_DATA_BACKUP)*BAT_HEALTH_NUMBER_MAX, FILE_OP_WRITE);
+	if(rc<0){
+		pr_err("%s:Write file:%s err!\n", __FUNCTION__, BAT_HEALTH_DATA_FILE_NAME);
+	}
+
+	return rc;
+}
+
+int batt_health_csc_backup(void){
+	int rc=0, i=0;
+	struct BAT_HEALTH_DATA_BACKUP buf[BAT_HEALTH_NUMBER_MAX];
+	char buf2[BAT_HEALTH_NUMBER_MAX][30];
+
+	memset(&buf,0,sizeof(struct BAT_HEALTH_DATA_BACKUP)*BAT_HEALTH_NUMBER_MAX);
+	memset(&buf2,0,sizeof(char)*BAT_HEALTH_NUMBER_MAX*30);
+
+	rc = file_op(BAT_HEALTH_DATA_FILE_NAME, BAT_HEALTH_DATA_OFFSET,
+		(char*)&buf, sizeof(struct BAT_HEALTH_DATA)*BAT_HEALTH_NUMBER_MAX, FILE_OP_READ);
+	if(rc < 0) {
+		BAT_DBG_E("Read bat health file failed!\n");
+		return rc;
+	}
+
+	for(i=1;i<BAT_HEALTH_NUMBER_MAX;i++){
+		if(buf[i].health!=0){
+			sprintf(&buf2[i-1][0], "%s [%d]\n", buf[i].date, buf[i].health);
+		}
+	}
+
+	rc = file_op(BAT_HEALTH_DATA_SD_FILE_NAME, BAT_HEALTH_DATA_OFFSET,
+	(char *)&buf2, sizeof(char)*BAT_HEALTH_NUMBER_MAX*30, FILE_OP_WRITE);
+	if(rc < 0 )
+		BAT_DBG_E("Write bat health file failed!\n");
+
+
+	BAT_DBG("Done! \n");
+	return rc;
+}
+
+static void fg_get_online_status(struct fg_dev *fg){
+	int rc;
+	union power_supply_propval prop = {0, };
+	int online = 0;
+
+	if (usb_psy_initialized(fg)) {
+		rc = power_supply_get_property(fg->usb_psy,
+			POWER_SUPPLY_PROP_ONLINE, &prop);
+		if (rc < 0) {
+			pr_err("Couldn't read usb ONLINE prop rc=%d\n", rc);
+			return;
+		}
+
+		online = online || prop.intval;
+	}
+
+	if (pc_port_psy_initialized(fg)) {
+		rc = power_supply_get_property(fg->pc_port_psy,
+			POWER_SUPPLY_PROP_ONLINE, &prop);
+		if (rc < 0) {
+			pr_err("Couldn't read pc_port ONLINE prop rc=%d\n", rc);
+			return;
+		}
+
+		online = online || prop.intval;
+	}
+
+	if (dc_psy_initialized(fg)) {
+		rc = power_supply_get_property(fg->dc_psy,
+			POWER_SUPPLY_PROP_ONLINE, &prop);
+		if (rc < 0) {
+			pr_err("Couldn't read dc ONLINE prop rc=%d\n", rc);
+			return;
+		}
+
+		online = online || prop.intval;
+	}
+	fg->online_status = online;
+}
+
+static void update_battery_health(struct fg_dev *fg){
+	int bat_capacity, bat_current, delta_p;
+	unsigned long T;
+	int health_t;
+
+	if(g_health_upgrade_enable != true){
+		return;
+	}
+	if(g_bathealth_initialized != true){
+		restore_bat_health();
+		return;
+	}
+
+	fg_get_online_status(fg);
+	if(!fg->online_status){
+		if(g_last_bathealth_trigger == true){
+			battery_health_data_reset();
+		}
+		return;
+	}
+
+	fg_gen4_get_prop_capacity(fg, &bat_capacity);
+
+	if(bat_capacity == g_health_upgrade_start_level && g_bat_health_data.start_time == 0){
+		g_bathealth_trigger = true;
+		g_bat_health_data.start_time = asus_qpnp_rtc_read_time();
+	}
+	if(bat_capacity > g_health_upgrade_end_level){
+		g_bathealth_trigger = false;
+	}
+	if(g_last_bathealth_trigger == false && g_bathealth_trigger == false){
+		return;
+	}
+
+	if( g_bathealth_trigger ){
+		//if(g_screen_on == true){
+		//	return;
+		//}
+		fg_get_battery_current(fg, &bat_current);
+
+		g_bat_health_data.accumulate_time += g_health_upgrade_upgrade_time;
+		g_bat_health_data.bat_current = -bat_current;
+		g_bat_health_data.accumulate_current += g_bat_health_data.bat_current;
+		g_bat_health_data.bat_current_avg = g_bat_health_data.accumulate_current/g_bat_health_data.accumulate_time;
+
+		if(g_health_debug_enable)
+			BAT_DBG("accumulate_time(%llu), accumulate_current(%llu), bat_current(%d), bat_current_avg(%llu), bat_capacity(%d)", g_bat_health_data.accumulate_time, g_bat_health_data.accumulate_current/1000, g_bat_health_data.bat_current/1000, g_bat_health_data.bat_current_avg/1000, bat_capacity);
+		
+		if(bat_capacity >= g_health_upgrade_end_level){
+			g_bat_health_data.end_time = asus_qpnp_rtc_read_time();
+			delta_p = g_health_upgrade_end_level - g_health_upgrade_start_level;
+			T = g_bat_health_data.end_time - g_bat_health_data.start_time;
+			health_t = (g_bat_health_data.bat_current_avg*T)*10/(unsigned long long)(ZS630KL_DESIGNED_CAPACITY*delta_p)/(unsigned long long)360;
+			g_bat_health_data.bat_health = (int)((health_t + 5)/10);
+
+			if(g_bat_health_data.bat_health < 0) g_bat_health_data.bat_health = 0;
+			if(g_bat_health_data.bat_health >100) g_bat_health_data.bat_health = 100;
+			
+			backup_bat_health();
+			batt_health_csc_backup();
+			BAT_DBG("battery health = (%d,%d), T(%lu), bat_current_avg(%llu)", g_bat_health_data.bat_health, g_bat_health_avg, T, g_bat_health_data.bat_current_avg/1000);
+
+			battery_health_data_reset();
+		}else{
+				//do nothing
+		}
+	}else{
+		battery_health_data_reset();
+	}
+	g_last_bathealth_trigger = g_bathealth_trigger;
+}
+
+void battery_health_upgrade_data_polling(int time) {
+	cancel_delayed_work(&battery_health_work);
+	schedule_delayed_work(&battery_health_work, time * HZ);
+}
+
+void battery_health_worker(struct work_struct *work)
+{
+	update_battery_health(g_fg);
+	battery_health_upgrade_data_polling(g_health_upgrade_upgrade_time); // update each hour
+}
+
+#if 0
+static void update_battery_metadata(struct fg_chip *chip){
+	//copy health data to sdcard
+	batt_health_csc_backup();
+}
+
+void battery_metadata_upgrade_data_polling(int time) {
+	cancel_delayed_work(&battery_metadata_work);
+	schedule_delayed_work(&battery_metadata_work, time * HZ);
+}
+
+void battery_metadata_worker(struct work_struct *work)
+{
+	update_battery_metadata(g_fgChip);
+	battery_metadata_upgrade_data_polling(BATTERY_METADATA_UPGRADE_TIME); // update each hour
+}
+#endif
+//ASUS_BS battery health upgrade ---
+
 static int fg_gen4_update_maint_soc(struct fg_dev *fg)
 {
 	struct fg_gen4_chip *chip = container_of(fg, struct fg_gen4_chip, fg);
@@ -2957,10 +3672,6 @@ static int fg_gen4_adjust_recharge_soc(struct fg_gen4_chip *chip)
 	if (is_input_present(fg)) {
 		if (fg->charge_done) {
 			if (!fg->recharge_soc_adjusted) {
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-				if (fg->health == POWER_SUPPLY_HEALTH_GOOD)
-					return 0;
-#endif
 				/* Get raw monotonic SOC for calculation */
 				rc = fg_get_msoc(fg, &msoc);
 				if (rc < 0) {
@@ -3630,9 +4341,6 @@ static irqreturn_t fg_vbatt_low_irq_handler(int irq, void *data)
 	int rc, vbatt_mv, msoc_raw;
 	s64 time_us;
 
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	schedule_work(&chip->vbat_sync_work);
-#endif
 	rc = fg_get_battery_voltage(fg, &vbatt_mv);
 	if (rc < 0)
 		return IRQ_HANDLED;
@@ -3661,20 +4369,6 @@ static irqreturn_t fg_vbatt_low_irq_handler(int irq, void *data)
 
 	if (vbatt_mv < chip->dt.cutoff_volt_mv) {
 		if (chip->dt.rapid_soc_dec_en) {
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-			/*
-			 * Set vbat_low debounce window to avoid shutdown in low temperature and high
-			 * current scene, we set the counter to maxium 5, if fg_vbatt_low_irq trigger
-			 * exceed 5 times, decrease soc to 0% very rapidly.
-			 */
-			fg->vbat_critical_low_count++;
-			if (fg->vbat_critical_low_count < EMPTY_DEBOUNCE_TIME_COUNT_MAX
-					&& vbatt_mv > VBAT_CRITICAL_LOW_THR) {
-				if (batt_psy_initialized(fg))
-					power_supply_changed(fg->batt_psy);
-				return IRQ_HANDLED;
-			}
-#endif
 			/*
 			 * Set this flag so that slope limiter coefficient
 			 * cannot be configured during rapid SOC decrease.
@@ -3822,32 +4516,6 @@ static irqreturn_t fg_delta_bsoc_irq_handler(int irq, void *data)
 }
 
 #define CENTI_FULL_SOC		10000
-
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-static bool fg_is_input_suspend(struct fg_dev *fg)
-{
-	int rc = 0;
-	union power_supply_propval prop = {0, };
-	int input_suspend = 0;
-
-	if (fg->batt_psy) {
-		rc = power_supply_get_property(fg->batt_psy,
-				POWER_SUPPLY_PROP_INPUT_SUSPEND,
-				&prop);
-		if (rc < 0) {
-			pr_err("Error in getting input suspend property, rc=%d\n", rc);
-			return false;
-		}
-		input_suspend = prop.intval;
-	}
-
-	if (input_suspend == 1)
-		return true;
-	else
-		return false;
-}
-#endif
-
 static irqreturn_t fg_delta_msoc_irq_handler(int irq, void *data)
 {
 	struct fg_dev *fg = data;
@@ -3855,9 +4523,6 @@ static irqreturn_t fg_delta_msoc_irq_handler(int irq, void *data)
 	int rc, batt_soc, batt_temp, msoc_raw;
 	bool input_present = is_input_present(fg);
 	u32 batt_soc_cp;
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	bool input_suspend = false;
-#endif
 
 	rc = fg_get_msoc_raw(fg, &msoc_raw);
 	if (!rc)
@@ -3866,20 +4531,12 @@ static irqreturn_t fg_delta_msoc_irq_handler(int irq, void *data)
 
 	get_batt_psy_props(fg);
 
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	input_suspend = fg_is_input_suspend(fg);
-#endif
-
 	rc = fg_get_sram_prop(fg, FG_SRAM_BATT_SOC, &batt_soc);
 	if (rc < 0)
 		pr_err("Failed to read battery soc rc: %d\n", rc);
 	else
 		cycle_count_update(chip->counter, (u32)batt_soc >> 24,
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-			fg->charge_status, fg->charge_done, (input_present & (!input_suspend)));
-#else
 			fg->charge_status, fg->charge_done, input_present);
-#endif
 
 	rc = fg_gen4_get_battery_temp(fg, &batt_temp);
 	if (rc < 0) {
@@ -4314,11 +4971,6 @@ static void pl_current_en_work(struct work_struct *work)
 		return;
 
 	vote(chip->parallel_current_en_votable, FG_PARALLEL_EN_VOTER, en, 0);
-
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	/* qcom patch to fix pm8150b ADC EOC bit not set issue */
-	vote(chip->mem_attn_irq_en_votable, MEM_ATTN_IRQ_VOTER, false, 0);
-#endif
 }
 
 static void pl_enable_work(struct work_struct *work)
@@ -4335,166 +4987,6 @@ static void pl_enable_work(struct work_struct *work)
 	vote(fg->awake_votable, ESR_FCC_VOTER, false, 0);
 }
 
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-static void vbat_sync_work(struct work_struct *work)
-{
-	pr_err("sys_sync:vbat_sync_work\n");
-	sys_sync();
-}
-
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-static int battery_authentic_period_ms = 1000;
-#define BATTERY_AUTHENTIC_COUNT_MAX 5
-int retry_battery_authentic_result;
-static void battery_authentic_work(struct work_struct *work)
-{
-	int rc;
-	//int count = 0;
-	union power_supply_propval pval = {0,};
-
-	struct fg_gen4_chip *chip = container_of(work,
-				struct fg_gen4_chip,
-				battery_authentic_work.work);
-	struct fg_dev *fg = &chip->fg;
-
-	rc = power_supply_get_property(fg->fg_psy,
-					POWER_SUPPLY_PROP_AUTHENTIC, &pval);
-	if (pval.intval != true) {
-		retry_battery_authentic_result++;
-		if (retry_battery_authentic_result < BATTERY_AUTHENTIC_COUNT_MAX) {
-			pr_err("battery authentic work begin to restart.\n");
-			schedule_delayed_work(&chip->battery_authentic_work,
-				msecs_to_jiffies(battery_authentic_period_ms));
-		}
-
-		if (retry_battery_authentic_result == BATTERY_AUTHENTIC_COUNT_MAX) {
-			pr_err("FG: authentic prop is %d\n", pval.intval);
-		}
-	} else {
-		pr_err("FG: authentic prop is %d\n", pval.intval);
-		schedule_delayed_work(&chip->ds_romid_work,
-				msecs_to_jiffies(0));
-		schedule_delayed_work(&chip->ds_status_work,
-				msecs_to_jiffies(500));
-		schedule_delayed_work(&chip->ds_page0_work,
-				msecs_to_jiffies(1000));
-	}
-}
-
-static int ds_romid_period_ms = 1000;
-int retry_ds_romid;
-#define DS_ROMID_COUNT_MAX 5
-static void ds_romid_work(struct work_struct *work)
-{
-	int rc;
-	//int count = 0;
-	union power_supply_propval pval = {0,};
-
-	struct fg_gen4_chip *chip = container_of(work,
-				struct fg_gen4_chip,
-				ds_romid_work.work);
-	struct fg_dev *fg = &chip->fg;
-
-	rc = power_supply_get_property(fg->fg_psy,
-					POWER_SUPPLY_PROP_ROMID, &pval);
-	if (rc < 0) {
-		retry_ds_romid++;
-		if (retry_ds_romid < DS_ROMID_COUNT_MAX) {
-			pr_err("battery authentic work begin to restart.\n");
-			schedule_delayed_work(&chip->ds_romid_work,
-				msecs_to_jiffies(ds_romid_period_ms));
-		}
-
-		if (retry_ds_romid == DS_ROMID_COUNT_MAX) {
-			pr_err("FG: romid prop is %02x %02x %02x %02x %02x %02x %02x %02x\n",
-			pval.arrayval[0], pval.arrayval[1], pval.arrayval[2], pval.arrayval[3],
-			pval.arrayval[4], pval.arrayval[5], pval.arrayval[6], pval.arrayval[7]);
-		}
-	} else {
-		pr_err("FG: romid prop is %02x %02x %02x %02x %02x %02x %02x %02x\n",
-			pval.arrayval[0], pval.arrayval[1], pval.arrayval[2], pval.arrayval[3],
-			pval.arrayval[4], pval.arrayval[5], pval.arrayval[6], pval.arrayval[7]);
-	}
-}
-
-static int ds_status_period_ms = 1000;
-#define DS_STATUS_COUNT_MAX 5
-int retry_ds_status;
-static void ds_status_work(struct work_struct *work)
-{
-	int rc;
-	//int count = 0;
-	union power_supply_propval pval = {0,};
-
-	struct fg_gen4_chip *chip = container_of(work,
-				struct fg_gen4_chip,
-				ds_status_work.work);
-	struct fg_dev *fg = &chip->fg;
-
-	rc = power_supply_get_property(fg->fg_psy,
-					POWER_SUPPLY_PROP_DS_STATUS, &pval);
-	if (rc < 0) {
-		retry_ds_status++;
-		if (retry_ds_status < DS_STATUS_COUNT_MAX) {
-			pr_err("battery authentic work begin to restart.\n");
-			schedule_delayed_work(&chip->ds_status_work,
-				msecs_to_jiffies(ds_status_period_ms));
-		}
-
-		if (retry_ds_status == DS_STATUS_COUNT_MAX) {
-			pr_err("FG: ds_status prop is %02x %02x %02x %02x %02x %02x %02x %02x\n",
-			pval.arrayval[0], pval.arrayval[1], pval.arrayval[2], pval.arrayval[3],
-			pval.arrayval[4], pval.arrayval[5], pval.arrayval[6], pval.arrayval[7]);
-		}
-	} else {
-		pr_err("FG: ds_status prop is %02x %02x %02x %02x %02x %02x %02x %02x\n",
-			pval.arrayval[0], pval.arrayval[1], pval.arrayval[2], pval.arrayval[3],
-			pval.arrayval[4], pval.arrayval[5], pval.arrayval[6], pval.arrayval[7]);
-	}
-}
-
-static int ds_page0_period_ms = 1000;
-#define DS_PAGE0_COUNT_MAX 5
-int retry_ds_page0;
-static void ds_page0_work(struct work_struct *work)
-{
-	int rc;
-	//int count = 0;
-	union power_supply_propval pval = {0,};
-
-	struct fg_gen4_chip *chip = container_of(work,
-				struct fg_gen4_chip,
-				ds_page0_work.work);
-	struct fg_dev *fg = &chip->fg;
-
-	rc = power_supply_get_property(fg->fg_psy,
-					POWER_SUPPLY_PROP_PAGE0_DATA, &pval);
-	if (rc < 0) {
-		retry_ds_page0++;
-		if (retry_ds_page0 < DS_PAGE0_COUNT_MAX) {
-			pr_err("battery authentic work begin to restart.\n");
-			schedule_delayed_work(&chip->ds_page0_work,
-				msecs_to_jiffies(ds_page0_period_ms));
-		}
-
-		if (retry_ds_page0 == DS_PAGE0_COUNT_MAX) {
-			pr_err("FG: ds_page0 prop is %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
-			pval.arrayval[0], pval.arrayval[1], pval.arrayval[2], pval.arrayval[3],
-			pval.arrayval[4], pval.arrayval[5], pval.arrayval[6], pval.arrayval[7],
-			pval.arrayval[8], pval.arrayval[9], pval.arrayval[10], pval.arrayval[11],
-			pval.arrayval[12], pval.arrayval[13], pval.arrayval[14], pval.arrayval[15]);
-		}
-	} else {
-		pr_err("FG: ds_page0 prop is %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
-			pval.arrayval[0], pval.arrayval[1], pval.arrayval[2], pval.arrayval[3],
-			pval.arrayval[4], pval.arrayval[5], pval.arrayval[6], pval.arrayval[7],
-			pval.arrayval[8], pval.arrayval[9], pval.arrayval[10], pval.arrayval[11],
-			pval.arrayval[12], pval.arrayval[13], pval.arrayval[14], pval.arrayval[15]);
-	}
-}
-#endif
-#endif
-
 static void status_change_work(struct work_struct *work)
 {
 	struct fg_dev *fg = container_of(work,
@@ -4503,10 +4995,6 @@ static void status_change_work(struct work_struct *work)
 	int rc, batt_soc, batt_temp;
 	bool input_present, qnovo_en;
 	u32 batt_soc_cp;
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	int msoc_raw;
-	bool input_suspend = false;
-#endif
 
 	if (fg->battery_missing) {
 		pm_relax(fg->dev);
@@ -4531,18 +5019,6 @@ static void status_change_work(struct work_struct *work)
 
 	get_batt_psy_props(fg);
 
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	if (fg->charge_done && !fg->report_full) {
-		fg->report_full = true;
-	} else if (!fg->charge_done && fg->report_full) {
-		rc = fg_get_msoc_raw(fg, &msoc_raw);
-		if (rc < 0)
-			pr_err("Error in getting msoc, rc=%d\n", rc);
-		if (msoc_raw < FULL_SOC_REPORT_THR - 4)
-			fg->report_full = false;
-	}
-#endif
-
 	rc = fg_get_sram_prop(fg, FG_SRAM_BATT_SOC, &batt_soc);
 	if (rc < 0) {
 		pr_err("Failed to read battery soc rc: %d\n", rc);
@@ -4556,17 +5032,9 @@ static void status_change_work(struct work_struct *work)
 	}
 
 	input_present = is_input_present(fg);
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	fg->input_present = input_present;
-	input_suspend = fg_is_input_suspend(fg);
-#endif
 	qnovo_en = is_qnovo_en(fg);
 	cycle_count_update(chip->counter, (u32)batt_soc >> 24,
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-		fg->charge_status, fg->charge_done, (input_present & (!input_suspend)));
-#else
 		fg->charge_status, fg->charge_done, input_present);
-#endif
 
 	batt_soc_cp = div64_u64((u64)(u32)batt_soc * CENTI_FULL_SOC,
 				BATT_SOC_32BIT);
@@ -4613,69 +5081,6 @@ out:
 		fg->charge_status, fg->charge_type, fg->charge_done);
 	pm_relax(fg->dev);
 }
-
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-#define NORMAL_VOLTAGE_UV_THR			3700000
-static int fg_get_cold_thermal_level(struct fg_dev *fg)
-{
-	union power_supply_propval pval = {0, };
-	int curr_ua, i, rc, temp, volt, status;
-
-	if (!fg)
-		return -EINVAL;
-
-	if (!fg->cold_thermal_len)
-		return 1;
-
-	if (!fg->batt_psy) {
-		fg->batt_psy = power_supply_get_by_name("battery");
-		if (!fg->batt_psy) {
-			return 1;
-		}
-	}
-
-	rc = power_supply_get_property(fg->batt_psy,
-				POWER_SUPPLY_PROP_STATUS, &pval);
-	if (rc < 0) {
-		pr_err("failed get batt staus\n");
-		return -EINVAL;
-	}
-	status = pval.intval;
-
-	rc = fg_get_battery_voltage(fg, &volt);
-	if (rc < 0)
-		pr_err("failed to get voltage, rc=%d\n", rc);
-
-	rc = fg_gen4_get_battery_temp(fg, &temp);
-	if (rc < 0)
-		pr_err("Error in getting batt_temp, rc=%d\n", rc);
-
-	if (status == POWER_SUPPLY_STATUS_CHARGING ||
-			!fg->batt_temp_low || volt > NORMAL_VOLTAGE_UV_THR)
-		return 1;
-
-	rc = fg_get_battery_current(fg, &curr_ua);
-	if (rc < 0)
-		pr_err("failded to get battery current, rc=%d\n", rc);
-
-	pr_err("volt: %d, temp: %d, curr_ua: %d\n",
-				volt, temp, curr_ua);
-
-	for (i = 0; i < fg->cold_thermal_len; i++) {
-		if (temp > fg->cold_thermal_seq[i].temp_l &&
-				temp <= fg->cold_thermal_seq[i].temp_h &&
-				curr_ua > fg->cold_thermal_seq[i].curr_th) {
-			pr_err("cold thermal trigger status:%d, temp:%d, volt:%d\n",
-					status, temp, volt);
-			pr_err("curr_ua:%d, fg->cold_thermal_seq[i].index:%d\n", curr_ua,
-					fg->cold_thermal_seq[i].index);
-			return (fg->cold_thermal_seq[i].index + 1);
-		}
-	}
-
-	return 1;
-}
-#endif
 
 static void sram_dump_work(struct work_struct *work)
 {
@@ -4850,121 +5255,7 @@ static struct kernel_param_ops fg_esr_cal_ops = {
 module_param_cb(esr_fast_cal_en, &fg_esr_cal_ops, &fg_esr_fast_cal_en, 0644);
 
 /* All power supply functions here */
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-static int fg_gen4_set_vbatt_full_vol(struct fg_dev *fg, bool enable_ffc)
-{
-	int rc;
-	int volt;
-	if (enable_ffc)
-		volt = fg->bp.ffc_vbatt_full_mv;
-	else
-		volt = fg->bp.vbatt_full_mv;
-	if (volt < 0)
-		return rc;
-	rc = fg_set_constant_chg_voltage(fg, volt * 1000);
-	if (rc < 0) {
-		pr_err("Error in constant chg vol rc=%d\n", rc);
-		return rc;
-	}
-	fg->bp.float_volt_uv = volt * 1000 + 10000;
-	fg_dbg(fg, FG_STATUS, "set cc-cv volt:%d float_volt_uv:%d\n", volt, fg->bp.float_volt_uv);
-	return rc;
-}
-static int fg_gen4_set_sys_termi_curr(struct fg_dev *fg, bool enable_ffc)
-{
-	struct fg_gen4_chip *chip = container_of(fg, struct fg_gen4_chip, fg);
-	u8 buf[4];
-	int rc;
-	int curr;
-	if (enable_ffc)
-		curr = chip->dt.ffc_sys_term_curr_ma;
-	else
-		curr = chip->dt.sys_term_curr_ma;
-	if (chip->dt.ffc_sys_term_curr_ma == -EINVAL)
-		return 0;
-	fg_encode(fg->sp, FG_SRAM_SYS_TERM_CURR, curr, buf);
-	rc = fg_sram_write(fg, fg->sp[FG_SRAM_SYS_TERM_CURR].addr_word,
-			fg->sp[FG_SRAM_SYS_TERM_CURR].addr_byte, buf,
-			fg->sp[FG_SRAM_SYS_TERM_CURR].len, FG_IMA_DEFAULT);
-	if (rc < 0) {
-		pr_err("Error in writing sys_term_curr, rc=%d\n", rc);
-		return rc;
-	}
-	fg_dbg(fg, FG_STATUS, "set sys termi curr:%d\n", curr);
-	return rc;
-}
-static int fg_gen4_set_ki_coeff_curr(struct fg_dev *fg, bool enable_ffc)
-{
-	struct fg_gen4_chip *chip = container_of(fg, struct fg_gen4_chip, fg);
-	u8 val;
-	int rc;
-	int lo_med_curr, med_hi_curr;
-	if (enable_ffc) {
-		lo_med_curr = chip->dt.ffc_ki_coeff_lo_med_chg_thr_ma;
-		med_hi_curr = chip->dt.ffc_ki_coeff_med_hi_chg_thr_ma;
-	} else {
-		lo_med_curr = chip->dt.ki_coeff_lo_med_chg_thr_ma;
-		med_hi_curr = chip->dt.ki_coeff_med_hi_chg_thr_ma;
-	}
-	pr_err("enable_ffc:%d, low_med_curr:%d, med_hi_curr:%d\n", enable_ffc, lo_med_curr, med_hi_curr);
-	if (lo_med_curr == -EINVAL || med_hi_curr == -EINVAL)
-		return 0;
-	fg_encode(fg->sp, FG_SRAM_KI_COEFF_LO_MED_CHG_THR,
-			lo_med_curr, &val);
-	rc = fg_sram_write(fg,
-			fg->sp[FG_SRAM_KI_COEFF_LO_MED_CHG_THR].addr_word,
-			fg->sp[FG_SRAM_KI_COEFF_LO_MED_CHG_THR].addr_byte,
-			&val, fg->sp[FG_SRAM_KI_COEFF_LO_MED_CHG_THR].len,
-			FG_IMA_DEFAULT);
-	if (rc < 0) {
-		pr_err("Error in writing ki_coeff_lo_med_chg_thr_ma, rc=%d\n",
-				rc);
-		return rc;
-	}
-	fg_encode(fg->sp, FG_SRAM_KI_COEFF_MED_HI_CHG_THR,
-			med_hi_curr, &val);
-	rc = fg_sram_write(fg,
-			fg->sp[FG_SRAM_KI_COEFF_MED_HI_CHG_THR].addr_word,
-			fg->sp[FG_SRAM_KI_COEFF_MED_HI_CHG_THR].addr_byte, &val,
-			fg->sp[FG_SRAM_KI_COEFF_MED_HI_CHG_THR].len,
-			FG_IMA_DEFAULT);
-	if (rc < 0) {
-		pr_err("Error in writing ki_coeff_med_hi_chg_thr_ma, rc=%d\n",
-				rc);
-		return rc;
-	}
-	pr_err("==test lo_med_curr:%d, med_hi_curr:%d\n", lo_med_curr, med_hi_curr);
-	return rc;
-}
-static int fg_get_ffc_iterm_for_chg(struct fg_dev *fg)
-{
-	int rc = 0, batt_temp = 0, ffc_chg_iterm = 0;
-	rc = fg_gen4_get_battery_temp(fg, &batt_temp);
-	if (rc < 0){
-		pr_err("Failed to get battery-temp, rc = %d\n", rc);
-		return -DEFAULT_FFC_TERM_CURRENT;
-	}
-	if (batt_temp < 350)
-		ffc_chg_iterm = fg->bp.ffc_low_temp_term_curr_ma;
-	else
-		ffc_chg_iterm = fg->bp.ffc_high_temp_term_curr_ma;
 
-#ifdef CONFIG_MACH_XIAOMI_NABU
-	if (ffc_chg_iterm == 0) {
-		if (batt_temp < 350)
-			ffc_chg_iterm = -1278;
-		else
-			ffc_chg_iterm = -1363;
-	}
-#endif
-
-       return ffc_chg_iterm;
-}
-#endif
-
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-#define SHUTDOWN_DELAY_VOL	3300
-#endif
 static int fg_psy_get_property(struct power_supply *psy,
 				       enum power_supply_property psp,
 				       union power_supply_propval *pval)
@@ -4973,187 +5264,10 @@ static int fg_psy_get_property(struct power_supply *psy,
 	struct fg_dev *fg = &chip->fg;
 	int rc = 0, val;
 	int64_t temp;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	int vbatt_uv;
-	static bool shutdown_delay_cancel;
-	static bool last_shutdown_delay;
-#endif
-
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	union power_supply_propval b_val = {0,};
-
-	if (fg->max_verify_psy == NULL) {
-		fg->max_verify_psy = power_supply_get_by_name("batt_verify");
-		if (fg->max_verify_psy == NULL) {
-			pr_err("max_verify_psy is NULL\n");
-		}
-	}
-
-#ifdef CONFIG_MACH_XIAOMI_NABU
-	if (fg->max_verify_slave_psy == NULL) {
-		fg->max_verify_slave_psy = power_supply_get_by_name("batt_verify_slave");
-		if (fg->max_verify_slave_psy == NULL) {
-			pr_err("max_verify_slave_psy is NULL\n");
-		}
-	}
-#endif
-#endif
 
 	switch (psp) {
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	case POWER_SUPPLY_PROP_AUTHENTIC:
-		if (fg->fake_authentic != -EINVAL) {
-			pval->intval = fg->fake_authentic;
-			break;
-		}
-
-		if (fg->max_verify_psy == NULL)
-			return -ENODATA;
-#ifdef CONFIG_MACH_XIAOMI_NABU
-		if (fg->max_verify_slave_psy == NULL)
-			return -ENODATA;
-#endif
-
-		rc = power_supply_get_property(fg->max_verify_psy,
-					POWER_SUPPLY_PROP_AUTHEN_RESULT, &b_val);
-		chip->battery_authentic_result = b_val.intval;
-#ifdef CONFIG_MACH_XIAOMI_NABU
-		rc = power_supply_get_property(fg->max_verify_slave_psy,
-					POWER_SUPPLY_PROP_AUTHEN_RESULT, &b_val);
-		chip->battery_authentic_slave_result = b_val.intval;
-#endif
-		if (chip->battery_authentic_result == 1
-#ifdef CONFIG_MACH_XIAOMI_NABU
-			&& chip->battery_authentic_slave_result == 1
-#endif
-		) {
-			pval->intval = 1;
-		} else {
-			pval->intval = 0;
-		}
-		break;
-	case POWER_SUPPLY_PROP_ROMID:
-		if (fg->max_verify_psy == NULL)
-			return -ENODATA;
-#ifdef CONFIG_MACH_XIAOMI_NABU
-		if (fg->max_verify_slave_psy == NULL)
-			return -ENODATA;
-#endif
-
-		rc = power_supply_get_property(fg->max_verify_psy,
-					POWER_SUPPLY_PROP_ROMID, &b_val);
-		memcpy(pval->arrayval, b_val.arrayval, 8);
-		memcpy(chip->ds_romid, b_val.arrayval, 8);
-
-#ifdef CONFIG_MACH_XIAOMI_NABU
-		rc = power_supply_get_property(fg->max_verify_slave_psy,
-					POWER_SUPPLY_PROP_ROMID, &b_val);
-		memcpy(chip->ds_slave_romid, b_val.arrayval, 8);
-#endif
-
-		break;
-	case POWER_SUPPLY_PROP_CHIP_OK:
-		if (fg->fake_chip_ok != -EINVAL) {
-			pval->intval = fg->fake_chip_ok;
-			break;
-		}
-		if (fg->max_verify_psy == NULL)
-			return -ENODATA;
-#ifdef CONFIG_MACH_XIAOMI_NABU
-		if (fg->max_verify_slave_psy == NULL)
-			return -ENODATA;
-#endif
-
-		rc = power_supply_get_property(fg->max_verify_psy,
-					POWER_SUPPLY_PROP_CHIP_OK, &b_val);
-#ifdef CONFIG_MACH_XIAOMI_NABU
-		chip->battery_chip_ok = b_val.intval; 
-#endif
-		pval->intval = b_val.intval;
-#ifdef CONFIG_MACH_XIAOMI_NABU
-		rc = power_supply_get_property(fg->max_verify_slave_psy,
-								POWER_SUPPLY_PROP_CHIP_OK, &b_val);
-		chip->battery_chip_slave_ok = b_val.intval;
-		if (chip->battery_chip_ok == 1 && chip->battery_chip_slave_ok == 1) {
-			pval->intval = 1;
-		} else {
-			pval->intval = 0;
-		}
-#endif
-		break;
-	case POWER_SUPPLY_PROP_DS_STATUS:
-		if (fg->max_verify_psy == NULL)
-			return -ENODATA;
-#ifdef CONFIG_MACH_XIAOMI_NABU
-		if (fg->max_verify_slave_psy == NULL)
-			return -ENODATA;
-#endif
-
-		rc = power_supply_get_property(fg->max_verify_psy,
-					POWER_SUPPLY_PROP_DS_STATUS, &b_val);
-		memcpy(pval->arrayval, b_val.arrayval, 8);
-		memcpy(chip->ds_status, b_val.arrayval, 8);
-#ifdef CONFIG_MACH_XIAOMI_NABU
-		rc = power_supply_get_property(fg->max_verify_slave_psy,
-					POWER_SUPPLY_PROP_DS_STATUS, &b_val);
-		memcpy(chip->ds_slave_status, b_val.arrayval, 8);
-#endif
-		break;
-	case POWER_SUPPLY_PROP_PAGE0_DATA:
-		if (fg->max_verify_psy == NULL)
-			return -ENODATA;
-#ifdef CONFIG_MACH_XIAOMI_NABU
-		if (fg->max_verify_slave_psy == NULL)
-			return -ENODATA;
-#endif
-
-		rc = power_supply_get_property(fg->max_verify_psy,
-					POWER_SUPPLY_PROP_PAGE0_DATA, &b_val);
-		memcpy(pval->arrayval, b_val.arrayval, 16);
-		memcpy(chip->ds_page0, b_val.arrayval, 16);
-#ifdef CONFIG_MACH_XIAOMI_NABU
-		rc = power_supply_get_property(fg->max_verify_slave_psy,
-					POWER_SUPPLY_PROP_PAGE0_DATA, &b_val);
-		memcpy(chip->ds_slave_page0, b_val.arrayval, 16);
-#endif
-		break;
-#endif
 	case POWER_SUPPLY_PROP_CAPACITY:
 		rc = fg_gen4_get_prop_capacity(fg, &pval->intval);
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-		//Using smooth battery capacity.
-		if (fg->param.batt_soc >= 0 && !chip->rapid_soc_dec_en)
-			pval->intval = fg->param.batt_soc;
-		//shutdown delay feature
-		if (chip->dt.shutdown_delay_enable) {
-			if (pval->intval == 0) {
-				rc = fg_get_battery_voltage(fg, &vbatt_uv);
-				if (vbatt_uv/1000 > SHUTDOWN_DELAY_VOL
-					&& fg->charge_status != POWER_SUPPLY_STATUS_CHARGING) {
-					fg->shutdown_delay = true;
-					pval->intval = 1;
-				} else if (fg->charge_status == POWER_SUPPLY_STATUS_CHARGING
-								&& fg->shutdown_delay) {
-					fg->shutdown_delay = false;
-					shutdown_delay_cancel = true;
-					pval->intval = 1;
-				} else {
-					fg->shutdown_delay = false;
-					if (shutdown_delay_cancel)
-						pval->intval = 1;
-				}
-			} else {
-				fg->shutdown_delay = false;
-				shutdown_delay_cancel = false;
-			}
-
-			if (last_shutdown_delay != fg->shutdown_delay) {
-				last_shutdown_delay = fg->shutdown_delay;
-				if (fg->fg_psy)
-					power_supply_changed(fg->fg_psy);
-			}
-		}
-#endif
 		break;
 	case POWER_SUPPLY_PROP_REAL_CAPACITY:
 		rc = fg_gen4_get_prop_real_capacity(fg, &pval->intval);
@@ -5161,17 +5275,6 @@ static int fg_psy_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CAPACITY_RAW:
 		rc = fg_gen4_get_prop_capacity_raw(chip, &pval->intval);
 		break;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	case POWER_SUPPLY_PROP_SHUTDOWN_DELAY:
-		pval->intval = fg->shutdown_delay;
-		break;
-	case POWER_SUPPLY_PROP_SOC_DECIMAL:
-		rc = fg_gen4_get_prop_soc_decimal(chip, &pval->intval);
-		break;
-	case POWER_SUPPLY_PROP_SOC_DECIMAL_RATE:
-		rc = fg_gen4_get_prop_soc_decimal_rate(chip, &pval->intval);
-		break;
-#endif
 	case POWER_SUPPLY_PROP_CC_SOC:
 		rc = fg_get_sram_prop(&chip->fg, FG_SRAM_CC_SOC, &val);
 		if (rc < 0) {
@@ -5232,17 +5335,9 @@ static int fg_psy_get_property(struct power_supply *psy,
 			pval->intval = (int)temp;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-		if (-EINVAL != fg->bp.nom_cap_uah) {
-			pval->intval = fg->bp.nom_cap_uah * 1000;
-		} else {
-#endif
 		rc = fg_gen4_get_nominal_capacity(chip, &temp);
 		if (!rc)
 			pval->intval = (int)temp;
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-		}
-#endif
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
 		rc = fg_gen4_get_charge_counter(chip, &pval->intval);
@@ -5276,9 +5371,6 @@ static int fg_psy_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_TIME_TO_FULL_AVG:
 		rc = ttf_get_time_to_full(chip->ttf, &pval->intval);
 		break;
-	case POWER_SUPPLY_PROP_TIME_TO_FULL_NOW:
-		rc = ttf_get_time_to_full(chip->ttf, &pval->intval);
-		break;
 	case POWER_SUPPLY_PROP_TIME_TO_EMPTY_AVG:
 		rc = ttf_get_time_to_empty(chip->ttf, &pval->intval);
 		break;
@@ -5296,15 +5388,6 @@ static int fg_psy_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CC_STEP_SEL:
 		pval->intval = chip->ttf->cc_step.sel;
 		break;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	case POWER_SUPPLY_PROP_COLD_THERMAL_LEVEL:
-		if(chip->cold_thermal_support) {
-			pval->intval = fg_get_cold_thermal_level(fg);
-			if (pval->intval < fg->curr_cold_thermal_level)
-				pval->intval = fg->curr_cold_thermal_level;
-		}
-		break;
-#endif
 	case POWER_SUPPLY_PROP_BATT_AGE_LEVEL:
 		pval->intval = chip->batt_age_level;
 		break;
@@ -5320,29 +5403,6 @@ static int fg_psy_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CALIBRATE:
 		pval->intval = chip->calib_level;
 		break;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	case POWER_SUPPLY_PROP_FASTCHARGE_MODE:
-		pval->intval = chip->fastcharge_mode_enabled;
-		break;
-	case POWER_SUPPLY_PROP_FFC_TERMINATION_CURRENT:
-		pval->intval = fg_get_ffc_iterm_for_chg(fg);
-		break;
-	case POWER_SUPPLY_PROP_SYS_TERMINATION_CURRENT:
-		pval->intval = chip->dt.sys_term_curr_ma;
-		break;
-	case POWER_SUPPLY_PROP_FFC_SYS_TERMINATION_CURRENT:
-		pval->intval = chip->dt.ffc_sys_term_curr_ma;
-		break;
-	case POWER_SUPPLY_PROP_VBATT_FULL_VOL:
-		pval->intval = fg->bp.vbatt_full_mv;
-		break;
-	case POWER_SUPPLY_PROP_FFC_VBATT_FULL_VOL:
-		pval->intval = fg->bp.ffc_vbatt_full_mv;
-		break;
-	case POWER_SUPPLY_PROP_KI_COEFF_CURRENT:
-		pval->intval = chip->dt.ffc_ki_coeff_med_hi_chg_thr_ma;
-		break;
-#endif
 	default:
 		pr_err("unsupported property %d\n", psp);
 		rc = -EINVAL;
@@ -5411,12 +5471,6 @@ static int fg_psy_set_property(struct power_supply *psy,
 		if (chip->sp)
 			soh_profile_update(chip->sp, chip->soh);
 		break;
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	case POWER_SUPPLY_PROP_CYCLE_COUNT:
-		rc = set_cycle_count(chip->counter, pval->intval);
-		pr_info("Cycle count is modified to %d by userspace\n", pval->intval);
-		break;
-#endif
 	case POWER_SUPPLY_PROP_CLEAR_SOH:
 		if (chip->first_profile_load && !pval->intval) {
 			fg_dbg(fg, FG_STATUS, "Clearing first profile load bit\n");
@@ -5440,53 +5494,9 @@ static int fg_psy_set_property(struct power_supply *psy,
 		chip->batt_age_level = pval->intval;
 		schedule_delayed_work(&fg->profile_load_work, 0);
 		break;
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
-		if (fg->vbatt_full_volt_uv != pval->intval)
-			rc = fg_set_constant_chg_voltage(fg, pval->intval);
-		fg->vbatt_full_volt_uv = pval->intval;
-		break;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	case POWER_SUPPLY_PROP_COLD_THERMAL_LEVEL:
-		if (chip->cold_thermal_support) {
-			fg->curr_cold_thermal_level = pval->intval;
-			if (fg->curr_cold_thermal_level > 3)
-				fg->curr_cold_thermal_level = 3;
-			else if (fg->curr_cold_thermal_level < 1)
-				fg->curr_cold_thermal_level = 1;
-		}
-		break;
-#endif
-#endif
 	case POWER_SUPPLY_PROP_CALIBRATE:
 		rc = fg_gen4_set_calibrate_level(chip, pval->intval);
 		break;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	case POWER_SUPPLY_PROP_FASTCHARGE_MODE:
-		chip->fastcharge_mode_enabled = pval->intval;
-		break;
-	case POWER_SUPPLY_PROP_SYS_TERMINATION_CURRENT:
-		rc = fg_gen4_set_sys_termi_curr(fg, pval->intval);
-		break;
-	case POWER_SUPPLY_PROP_VBATT_FULL_VOL:
-		rc = fg_gen4_set_vbatt_full_vol(fg, pval->intval);
-		break;
-	case POWER_SUPPLY_PROP_KI_COEFF_CURRENT:
-		rc = fg_gen4_set_ki_coeff_curr(fg, pval->intval);
-		break;
-	case POWER_SUPPLY_PROP_SHUTDOWN_DELAY_ENABLE:
-		chip->dt.shutdown_delay_enable = pval->intval;
-		break;
-	case POWER_SUPPLY_PROP_AUTHENTIC:
-		fg->fake_authentic = !!pval->intval;
-		break;
-	case POWER_SUPPLY_PROP_CHIP_OK:
-		fg->fake_chip_ok = !!pval->intval;
-		break;
-	case POWER_SUPPLY_PROP_TEMP:
-		fg->batt_fake_temp = pval->intval;
-		break;
-#endif
 	default:
 		break;
 	}
@@ -5504,27 +5514,9 @@ static int fg_property_is_writeable(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_ESR_ACTUAL:
 	case POWER_SUPPLY_PROP_ESR_NOMINAL:
 	case POWER_SUPPLY_PROP_SOH:
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	case POWER_SUPPLY_PROP_CYCLE_COUNT:
-#endif
 	case POWER_SUPPLY_PROP_CLEAR_SOH:
 	case POWER_SUPPLY_PROP_BATT_AGE_LEVEL:
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	case POWER_SUPPLY_PROP_COLD_THERMAL_LEVEL:
-#endif
-#endif
 	case POWER_SUPPLY_PROP_CALIBRATE:
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	case POWER_SUPPLY_PROP_FASTCHARGE_MODE:
-	case POWER_SUPPLY_PROP_SYS_TERMINATION_CURRENT:
-	case POWER_SUPPLY_PROP_VBATT_FULL_VOL:
-	case POWER_SUPPLY_PROP_KI_COEFF_CURRENT:
-	case POWER_SUPPLY_PROP_AUTHENTIC:
-	case POWER_SUPPLY_PROP_CHIP_OK:
-	case POWER_SUPPLY_PROP_TEMP:
-#endif
 		return 1;
 	default:
 		break;
@@ -5534,20 +5526,8 @@ static int fg_property_is_writeable(struct power_supply *psy,
 }
 
 static enum power_supply_property fg_psy_props[] = {
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	POWER_SUPPLY_PROP_AUTHENTIC,
-	POWER_SUPPLY_PROP_ROMID,
-	POWER_SUPPLY_PROP_DS_STATUS,
-	POWER_SUPPLY_PROP_PAGE0_DATA,
-	POWER_SUPPLY_PROP_CHIP_OK,
-#endif
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_REAL_CAPACITY,
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	POWER_SUPPLY_PROP_SHUTDOWN_DELAY,
-	POWER_SUPPLY_PROP_SOC_DECIMAL,
-	POWER_SUPPLY_PROP_SOC_DECIMAL_RATE,
-#endif
 	POWER_SUPPLY_PROP_CAPACITY_RAW,
 	POWER_SUPPLY_PROP_CC_SOC,
 	POWER_SUPPLY_PROP_TEMP,
@@ -5568,9 +5548,6 @@ static enum power_supply_property fg_psy_props[] = {
 	POWER_SUPPLY_PROP_CHARGE_FULL,
 	POWER_SUPPLY_PROP_CHARGE_COUNTER,
 	POWER_SUPPLY_PROP_CHARGE_COUNTER_SHADOW,
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	POWER_SUPPLY_PROP_CYCLE_COUNT,
-#endif
 	POWER_SUPPLY_PROP_CYCLE_COUNTS,
 	POWER_SUPPLY_PROP_SOC_REPORTING_READY,
 	POWER_SUPPLY_PROP_CLEAR_SOH,
@@ -5578,27 +5555,14 @@ static enum power_supply_property fg_psy_props[] = {
 	POWER_SUPPLY_PROP_DEBUG_BATTERY,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
 	POWER_SUPPLY_PROP_TIME_TO_FULL_AVG,
-	POWER_SUPPLY_PROP_TIME_TO_FULL_NOW,
 	POWER_SUPPLY_PROP_TIME_TO_EMPTY_AVG,
 	POWER_SUPPLY_PROP_CC_STEP,
 	POWER_SUPPLY_PROP_CC_STEP_SEL,
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	POWER_SUPPLY_PROP_COLD_THERMAL_LEVEL,
-#endif
 	POWER_SUPPLY_PROP_BATT_AGE_LEVEL,
 	POWER_SUPPLY_PROP_POWER_NOW,
 	POWER_SUPPLY_PROP_POWER_AVG,
 	POWER_SUPPLY_PROP_SCALE_MODE_EN,
 	POWER_SUPPLY_PROP_CALIBRATE,
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	POWER_SUPPLY_PROP_FASTCHARGE_MODE,
-	POWER_SUPPLY_PROP_FFC_TERMINATION_CURRENT,
-	POWER_SUPPLY_PROP_SYS_TERMINATION_CURRENT,
-	POWER_SUPPLY_PROP_FFC_SYS_TERMINATION_CURRENT,
-	POWER_SUPPLY_PROP_VBATT_FULL_VOL,
-	POWER_SUPPLY_PROP_FFC_VBATT_FULL_VOL,
-	POWER_SUPPLY_PROP_KI_COEFF_CURRENT,
-#endif
 };
 
 static const struct power_supply_desc fg_psy_desc = {
@@ -5705,9 +5669,7 @@ static int fg_parallel_current_en_cb(struct votable *votable, void *data,
 	struct fg_dev *fg = data;
 	struct fg_gen4_chip *chip = container_of(fg, struct fg_gen4_chip, fg);
 	int rc;
-#if !defined(CONFIG_MACH_XIAOMI_VAYU) && !defined(CONFIG_MACH_XIAOMI_NABU)
 	u8 val, mask;
-#endif
 
 	vote(chip->mem_attn_irq_en_votable, MEM_ATTN_IRQ_VOTER, true, 0);
 
@@ -5716,7 +5678,6 @@ static int fg_parallel_current_en_cb(struct votable *votable, void *data,
 	if (rc < 0)
 		return rc;
 
-#if !defined(CONFIG_MACH_XIAOMI_VAYU) && !defined(CONFIG_MACH_XIAOMI_NABU)
 	val = enable ? SMB_MEASURE_EN_BIT : 0;
 	mask = SMB_MEASURE_EN_BIT;
 	rc = fg_masked_write(fg, BATT_INFO_FG_CNV_CHAR_CFG(fg), mask, val);
@@ -5726,7 +5687,6 @@ static int fg_parallel_current_en_cb(struct votable *votable, void *data,
 
 	vote(chip->mem_attn_irq_en_votable, MEM_ATTN_IRQ_VOTER, false, 0);
 	fg_dbg(fg, FG_STATUS, "Parallel current summing: %d\n", enable);
-#endif
 
 	return rc;
 }
@@ -6403,16 +6363,6 @@ static int fg_parse_ki_coefficients(struct fg_dev *fg)
 	of_property_read_u32(node, "qcom,ki-coeff-chg-med-hi-thresh-ma",
 		&chip->dt.ki_coeff_med_hi_chg_thr_ma);
 
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	chip->dt.ffc_ki_coeff_lo_med_chg_thr_ma = -EINVAL;
-	of_property_read_u32(node, "qcom,ffc-ki-coeff-chg-low-med-thresh-ma",
-		&chip->dt.ffc_ki_coeff_lo_med_chg_thr_ma);
-
-	chip->dt.ffc_ki_coeff_med_hi_chg_thr_ma = -EINVAL;
-	of_property_read_u32(node, "qcom,ffc-ki-coeff-chg-med-hi-thresh-ma",
-		&chip->dt.ffc_ki_coeff_med_hi_chg_thr_ma);
-#endif
-
 	chip->dt.ki_coeff_lo_med_dchg_thr_ma = 50;
 	of_property_read_u32(node, "qcom,ki-coeff-dischg-low-med-thresh-ma",
 		&chip->dt.ki_coeff_lo_med_dchg_thr_ma);
@@ -6585,9 +6535,6 @@ static int fg_gen4_parse_nvmem_dt(struct fg_gen4_chip *chip)
 #define DEFAULT_EMPTY_VOLT_MV		2812
 #define DEFAULT_SYS_MIN_VOLT_MV		2800
 #define DEFAULT_SYS_TERM_CURR_MA	-125
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-#define DEFAULT_FFC_SYS_TERM_CURR_MA        -1125
-#endif
 #define DEFAULT_CUTOFF_CURR_MA		200
 #define DEFAULT_DELTA_SOC_THR		5	/* 0.5 % */
 #define DEFAULT_CL_START_SOC		15
@@ -6599,11 +6546,7 @@ static int fg_gen4_parse_nvmem_dt(struct fg_gen4_chip *chip)
 #define DEFAULT_CL_MAX_LIM_DECIPERC	0
 #define DEFAULT_CL_DELTA_BATT_SOC	10
 #define BTEMP_DELTA_LOW			0
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-#define BTEMP_DELTA_HIGH		10
-#else
 #define BTEMP_DELTA_HIGH		3
-#endif
 #define DEFAULT_ESR_PULSE_THRESH_MA	47
 #define DEFAULT_ESR_MEAS_CURR_MA	120
 #define DEFAULT_SCALE_VBATT_THR_MV	3400
@@ -6615,9 +6558,6 @@ static int fg_gen4_parse_dt(struct fg_gen4_chip *chip)
 	u32 base, temp;
 	u8 subtype;
 	int rc;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	int size;
-#endif
 
 	if (!node)  {
 		dev_err(fg->dev, "device tree node missing\n");
@@ -6685,14 +6625,14 @@ static int fg_gen4_parse_dt(struct fg_gen4_chip *chip)
 		if (rc < 0) {
 			dev_err(fg->dev, "reg not specified in node %s, rc=%d\n",
 				child->full_name, rc);
-			goto out;
+			return rc;
 		}
 
 		rc = fg_read(fg, base + PERPH_SUBTYPE_REG, &subtype, 1);
 		if (rc < 0) {
 			dev_err(fg->dev, "Couldn't read subtype for base %d, rc=%d\n",
 				base, rc);
-			goto out;
+			return rc;
 		}
 
 		switch (subtype) {
@@ -6711,8 +6651,7 @@ static int fg_gen4_parse_dt(struct fg_gen4_chip *chip)
 		default:
 			dev_err(fg->dev, "Invalid peripheral subtype 0x%x\n",
 				subtype);
-			rc = -ENXIO;
-			goto out;
+			return -ENXIO;
 		}
 	}
 
@@ -6741,14 +6680,6 @@ static int fg_gen4_parse_dt(struct fg_gen4_chip *chip)
 	else
 		chip->dt.sys_term_curr_ma = temp;
 
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	rc = of_property_read_u32(node, "qcom,fg-ffc-sys-term-current", &temp);
-        if (rc < 0)
-                chip->dt.ffc_sys_term_curr_ma = DEFAULT_FFC_SYS_TERM_CURR_MA;
-        else
-                chip->dt.ffc_sys_term_curr_ma = temp;
-#endif
-
 	rc = of_property_read_u32(node, "qcom,fg-delta-soc-thr", &temp);
 	if (rc < 0)
 		chip->dt.delta_soc_thr = DEFAULT_DELTA_SOC_THR;
@@ -6760,29 +6691,6 @@ static int fg_gen4_parse_dt(struct fg_gen4_chip *chip)
 		       chip->dt.delta_soc_thr);
 		return -EINVAL;
 	}
-
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	size = 0;
-	of_get_property(node, "qcom,soc_decimal_rate", &size);
-	if (size) {
-		chip->dt.dec_rate_seq = devm_kzalloc(fg->dev,
-				size, GFP_KERNEL);
-		if (chip->dt.dec_rate_seq) {
-			chip->dt.dec_rate_len =
-				(size / sizeof(*chip->dt.dec_rate_seq));
-			if (chip->dt.dec_rate_len % 2) {
-				pr_err("invalid soc decimal rate seq\n");
-				return -EINVAL;
-			}
-			of_property_read_u32_array(node,
-					"qcom,soc_decimal_rate",
-					chip->dt.dec_rate_seq,
-					chip->dt.dec_rate_len);
-		} else {
-			pr_err("error allocating memory for dec_rate_seq\n");
-		}
-	}
-#endif
 
 	chip->dt.esr_timer_chg_fast[TIMER_RETRY] = -EINVAL;
 	chip->dt.esr_timer_chg_fast[TIMER_MAX] = -EINVAL;
@@ -6816,11 +6724,6 @@ static int fg_gen4_parse_dt(struct fg_gen4_chip *chip)
 
 	chip->dt.force_load_profile = of_property_read_bool(node,
 					"qcom,fg-force-load-profile");
-
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	chip->dt.shutdown_delay_enable = of_property_read_bool(node,
-						"qcom,shutdown-delay-enable");
-#endif
 
 	rc = of_property_read_u32(node, "qcom,cl-start-capacity", &temp);
 	if (rc < 0)
@@ -6974,353 +6877,218 @@ static int fg_gen4_parse_dt(struct fg_gen4_chip *chip)
 	chip->dt.sys_min_volt_mv = DEFAULT_SYS_MIN_VOLT_MV;
 	of_property_read_u32(node, "qcom,fg-sys-min-voltage",
 				&chip->dt.sys_min_volt_mv);
-
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	chip->cold_thermal_support = of_property_read_bool(node,
-			"qcom,cold-thermal-support");
-
-	size = 0;
-	of_get_property(node, "mi,cold_thermal_seq", &size);
-	if (size) {
-		fg->cold_thermal_seq = devm_kzalloc(fg->dev,
-				size, GFP_KERNEL);
-		if (fg->cold_thermal_seq) {
-			fg->cold_thermal_len =
-				(size / sizeof(int));
-			if (fg->cold_thermal_len % 4) {
-				pr_err("invalid cold thermal seq\n");
-				return -EINVAL;
-			}
-			of_property_read_u32_array(node,
-					"mi,cold_thermal_seq",
-					(int *)fg->cold_thermal_seq,
-					fg->cold_thermal_len);
-			fg->cold_thermal_len = fg->cold_thermal_len / 4;
-		} else {
-			pr_err("error allocating memory for cold thermal seq\n");
-		}
-	}
-#endif
-
 	return 0;
-
-out:
-	of_node_put(child);
-	return rc;
 }
 
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-#define SOC_WORK_MS     20000
-static void soc_work_fn(struct work_struct *work)
+//ASUS_BSP +++
+/*+++ proc batt_current Interface+++*/
+static int batt_mili_temp_proc_read(struct seq_file *buf, void *v)
 {
-	struct fg_dev *fg = container_of(work,
-				struct fg_dev, soc_work.work);
-	struct fg_gen4_chip *chip = container_of(fg,
-				struct fg_gen4_chip, fg);
-	int msoc = 0, soc = 0, curr_ua = 0, volt_uv = 0, temp = 0;
-	int esr_uohms = 0;
-	int cycle_count;
-	int rc;
-	static int prev_soc = -EINVAL;
+	int result = 0;
 
-	rc = fg_gen4_get_prop_capacity(fg, &soc);
-	if (rc < 0)
-		pr_err("Error in getting capacity, rc=%d\n", rc);
-
-	rc = fg_get_msoc_raw(fg, &msoc);
-	if (rc < 0)
-		pr_err("Error in getting msoc, rc=%d\n", rc);
-
-	rc = fg_get_battery_resistance(fg, &esr_uohms);
-	if (rc < 0)
-		pr_err("Error in getting esr_uohms, rc=%d\n", rc);
-
-	fg_get_battery_current(fg, &curr_ua);
-	if (rc < 0)
-		pr_err("failed to get current, rc=%d\n", rc);
-
-	rc = fg_get_battery_voltage(fg, &volt_uv);
-	if (rc < 0)
-		pr_err("failed to get voltage, rc=%d\n", rc);
-
-	rc = fg_gen4_get_battery_temp(fg, &temp);
-	if (rc < 0)
-		pr_err("Error in getting batt_temp, rc=%d\n", rc);
-
-	rc = get_cycle_count(chip->counter, &cycle_count);
-	if (rc < 0)
-		pr_err("failed to get cycle count, rc=%d\n", rc);
-
-	pr_info("adjust_soc: s %d r %d i %d v %d t %d cc %d m 0x%02x\n",
-			soc,
-			esr_uohms,
-			curr_ua/1000,
-			volt_uv/1000,
-			temp,
-			cycle_count,
-			msoc);
-
-	if (temp < 450 && fg->last_batt_temp >= 450) {
-		/* follow the way that fg_notifier_cb use wake lock */
-		pm_stay_awake(fg->dev);
-		schedule_work(&fg->status_change_work);
-	}
-
-	fg->last_batt_temp = temp;
-
-	/* if soc changes, report power supply changed uevent */
-	if (soc != prev_soc) {
-		if (fg->batt_psy)
-			power_supply_changed(fg->batt_psy);
-		prev_soc = soc;
-	}
-
-	schedule_delayed_work(
-		&fg->soc_work,
-		msecs_to_jiffies(SOC_WORK_MS));
+	fg_gen4_get_battery_temp(&g_fgChip->fg, &result);
+	//scale 0.1 to 0.001
+	result *= 100;
+	BAT_DBG(" %d\n",result);
+	seq_printf(buf, "%d\n", result);
+	return 0;
 }
 
-static void empty_restart_fg_work(struct work_struct *work)
+static int batt_mili_temp_proc_open(struct inode *inode, struct  file *file)
 {
-	struct fg_dev *fg = container_of(work, struct fg_dev,
-				    empty_restart_fg_work.work);
-	union power_supply_propval prop = {0, };
-	int usb_present = 0;
-	int rc;
-
-	if (usb_psy_initialized(fg)) {
-		rc = power_supply_get_property(fg->usb_psy,
-			POWER_SUPPLY_PROP_PRESENT, &prop);
-		if (rc < 0) {
-			pr_err("Couldn't read usb present prop rc=%d\n", rc);
-			return;
-		}
-		usb_present = prop.intval;
-	}
-
-	/* only when usb is absent, restart fg */
-	if (!usb_present) {
-		if (fg->profile_load_status == PROFILE_LOADED) {
-			pr_info("soc empty after cold to warm, need to restart fg\n");
-			fg->empty_restart_fg = true;
-			rc = fg_restart(fg, SOC_READY_WAIT_TIME_MS);
-			if (rc < 0) {
-				pr_err("Error in restarting FG, rc=%d\n", rc);
-				fg->empty_restart_fg = false;
-				return;
-			}
-			pr_info("FG restart done\n");
-			if (batt_psy_initialized(fg))
-				power_supply_changed(fg->batt_psy);
-		} else {
-			schedule_delayed_work(
-					&fg->empty_restart_fg_work,
-					msecs_to_jiffies(RESTART_FG_WORK_MS));
-		}
-	}
+    return single_open(file, batt_mili_temp_proc_read, NULL);
 }
 
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-static int calculate_delta_time(struct timespec *time_stamp, int *delta_time_s)
+static void create_batt_mili_temp_proc_file(void)
 {
-	struct timespec now_time;
-
-	/* default to delta time = 0 if anything fails */
-	*delta_time_s = 0;
-
-	get_monotonic_boottime(&now_time);
-	*delta_time_s = (now_time.tv_sec - time_stamp->tv_sec);
-
-	/* remember this time */
-	*time_stamp = now_time;
-	return 0; // git
-} // git
-
-static int calculate_average_current(struct fg_gen4_chip *chip)
-{
-	struct fg_dev *fg = &chip->fg;
-	int i;
-	int iavg_ma = fg->param.batt_ma;
-
-	/* only continue if ibat has changed */
-	if (fg->param.batt_ma == fg->param.batt_ma_prev)
-		goto unchanged;
-	else
-		fg->param.batt_ma_prev = fg->param.batt_ma;
-
-	fg->param.batt_ma_avg_samples[fg->param.samples_index] = iavg_ma;
-	fg->param.samples_index = (fg->param.samples_index + 1) % BATT_MA_AVG_SAMPLES;
-	fg->param.samples_num++;
-
-	if (fg->param.samples_num >= BATT_MA_AVG_SAMPLES)
-		fg->param.samples_num = BATT_MA_AVG_SAMPLES;
-
-	if (fg->param.samples_num) {
-		iavg_ma = 0;
-		/* maintain a AVG_SAMPLES sample average of ibat */
-		for (i = 0; i < fg->param.samples_num; i++) {
-			pr_debug("iavg_samples_ma[%d] = %d\n", i, fg->param.batt_ma_avg_samples[i]);
-			iavg_ma += fg->param.batt_ma_avg_samples[i];
-		}
-		fg->param.batt_ma_avg = DIV_ROUND_CLOSEST(iavg_ma, fg->param.samples_num);
+	static const struct file_operations proc_fops = {
+		.owner = THIS_MODULE,
+		.open =  batt_mili_temp_proc_open,
+		.read = seq_read,
+		.release = single_release,
+	};
+	struct proc_dir_entry *proc_file = proc_create("driver/batt_miliTemp", 0444, NULL, &proc_fops);
+	if (!proc_file) {
+		BAT_DBG_E("[Proc]%s failed!\n", __func__);
 	}
-
-unchanged:
-	pr_info("current_now_ma=%d averaged_iavg_ma=%d\n",
-				fg->param.batt_ma, fg->param.batt_ma_avg);
-	return fg->param.batt_ma_avg;
+	return;
 }
 
-static void fg_battery_soc_smooth_tracking(struct fg_gen4_chip *chip)
+static int batt_current_proc_read(struct seq_file *buf, void *v)
 {
-	struct fg_dev *fg = &chip->fg;
-	int delta_time = 0;
-	int soc_changed;
-	int last_batt_soc = fg->param.batt_soc;
-	int time_since_last_change_sec;
+	int result = 0;
 
-	struct timespec last_change_time = fg->param.last_soc_change_time;
-
-	calculate_delta_time(&last_change_time, &time_since_last_change_sec);
-
-	if (fg->param.batt_temp > 150) {
-		/* Battery in normal temperture */
-		if (fg->param.batt_ma < 0 ||
-				(abs(fg->param.batt_raw_soc - fg->param.batt_soc) > 2))
-			delta_time = time_since_last_change_sec / 20;
-		else
-			delta_time = time_since_last_change_sec / 60;
-	} else {
-		/* Battery in low temperture */
-		calculate_average_current(chip);
-		/* Calculated average current > 1000mA */
-		if ((fg->param.batt_ma_avg > 1000000) ||
-				(abs(fg->param.batt_raw_soc - fg->param.batt_soc) > 2))
-			/* Heavy loading current, ignore battery soc limit*/
-			delta_time = time_since_last_change_sec / 10;
-		else
-			delta_time = time_since_last_change_sec / 20;
-	}
-
-	if (delta_time < 0)
-		delta_time = 0;
-
-	soc_changed = min(1, delta_time);
-
-	if (last_batt_soc >= 0) {
-		if (last_batt_soc != 100
-				&& fg->param.batt_raw_soc >= 95
-				&& fg->charge_status == POWER_SUPPLY_STATUS_FULL)
-			// Unlikely status
-			last_batt_soc = fg->param.update_now ?
-				100 : last_batt_soc + soc_changed;
-		else if (last_batt_soc < fg->param.batt_raw_soc &&
-			fg->param.batt_ma < 0)
-			/* Battery in charging status
-			* update the soc when resuming device
-			*/
-			last_batt_soc = fg->param.update_now ?
-				fg->param.batt_raw_soc : last_batt_soc + soc_changed;
-		else if (last_batt_soc > fg->param.batt_raw_soc
-#ifdef CONFIG_MACH_XIAOMI_NABU
-					&& fg->charge_status != POWER_SUPPLY_STATUS_FULL
-#endif
-					&& fg->param.batt_ma > 0)
-			/* Battery in discharging status
-			* update the soc when resuming device
-			*/
-			last_batt_soc = fg->param.update_now ?
-				fg->param.batt_raw_soc : last_batt_soc - soc_changed;
-
-		fg->param.update_now = false;
-	} else {
-		last_batt_soc = fg->param.batt_raw_soc;
-	}
-
-	if (fg->param.batt_soc != last_batt_soc) {
-		fg->param.batt_soc = last_batt_soc;
-		fg->param.last_soc_change_time = last_change_time;
-		if (batt_psy_initialized(fg))
-			power_supply_changed(fg->batt_psy);
-	}
-
-	pr_info("soc:%d, last_soc:%d, raw_soc:%d, soc_changed:%d.\n",
-				fg->param.batt_soc, last_batt_soc,
-				fg->param.batt_raw_soc, soc_changed);
+	fg_get_battery_current(&g_fgChip->fg, &result);
+	BAT_DBG("%d\n", result);
+	seq_printf(buf, "%d\n", result);
+	return 0;
 }
 
-static int fg_dynamic_set_cutoff_voltage(struct fg_dev *fg,
-			int cut_off_mv)
+static int batt_current_proc_open(struct inode *inode, struct  file *file)
 {
-	int rc;
-	u8 buf[4];
-
-	pr_err("set dynamic cutoff voltage to: %d\n", cut_off_mv);
-
-	fg_encode(fg->sp, FG_SRAM_CUTOFF_VOLT, cut_off_mv, buf);
-	rc = fg_sram_write(fg, fg->sp[FG_SRAM_CUTOFF_VOLT].addr_word,
-			fg->sp[FG_SRAM_CUTOFF_VOLT].addr_byte, buf,
-			fg->sp[FG_SRAM_CUTOFF_VOLT].len, FG_IMA_DEFAULT);
-	if (rc < 0) {
-		pr_err("Error in writing cutoff_volt, rc=%d\n", rc);
-		return rc;
-	}
-
-	return rc;
+    return single_open(file, batt_current_proc_read, NULL);
 }
 
-#define LOW_DISCHARGE_TEMP_TRH			150
-#define LOW_DISCHARGE_TEMP_HYS			20
-#define LOW_TEMP_CUTOFF_VOL_MV			3200
-#define MONITOR_SOC_WAIT_MS	1000
-#define MONITOR_SOC_WAIT_PER_MS	10000
-static void soc_monitor_work(struct work_struct *work)
+static void create_batt_current_proc_file(void)
 {
-	int rc;
-	struct fg_dev *fg = container_of(work,
-				struct fg_dev,
-				soc_monitor_work.work);
-	struct fg_gen4_chip *chip = container_of(fg, struct fg_gen4_chip, fg);
-
-	// Update battery information
-	rc = fg_get_battery_current(fg, &fg->param.batt_ma);
-	if (rc < 0)
-		pr_err("failded to get battery current, rc=%d\n", rc);
-
-	rc = fg_gen4_get_prop_capacity(fg, &fg->param.batt_raw_soc);
-	if (rc < 0)
-		pr_err("failed to get battery capacity, rc=%d\n", rc);
-
-	rc = fg_gen4_get_battery_temp(fg, &fg->param.batt_temp);
-	if (rc < 0)
-		pr_err("failed to get battery temperature, rc=%d\n", rc);
-
-	if (fg->soc_reporting_ready)
-		fg_battery_soc_smooth_tracking(chip);
-
-	pr_info("soc:%d, raw_soc:%d, c:%d, s:%d\n",
-			fg->param.batt_soc, fg->param.batt_raw_soc,
-			fg->param.batt_ma, fg->charge_status);
-
-	if (chip->cold_thermal_support) {
-		if (!fg->batt_temp_low
-				&& fg->param.batt_temp <= LOW_DISCHARGE_TEMP_TRH) {
-			rc = fg_dynamic_set_cutoff_voltage(fg, LOW_TEMP_CUTOFF_VOL_MV);
-			if (rc < 0)
-				pr_err("fg_dynamic_set_cutoff_voltage set failed\n");
-			fg->batt_temp_low = true;
-		} else if (fg->batt_temp_low && (fg->param.batt_temp
-				> LOW_DISCHARGE_TEMP_TRH + LOW_DISCHARGE_TEMP_HYS)) {
-			fg_dynamic_set_cutoff_voltage(fg, chip->dt.cutoff_volt_mv);
-			fg->batt_temp_low = false;
-		}
+	static const struct file_operations proc_fops = {
+		.owner = THIS_MODULE,
+		.open =  batt_current_proc_open,
+		.read = seq_read,
+		.release = single_release,
+	};
+	struct proc_dir_entry *proc_file = proc_create("driver/batt_current", 0444, NULL, &proc_fops);
+	if (!proc_file) {
+		BAT_DBG_E("[Proc]%s failed!\n", __func__);
 	}
-
-	schedule_delayed_work(&fg->soc_monitor_work,
-			msecs_to_jiffies(MONITOR_SOC_WAIT_PER_MS));
+	return;
 }
-#endif
-#endif
+/*---proc batt_current Interface---*/
+/*+++proc batt_voltage Interface+++*/
+static int batt_voltage_proc_read(struct seq_file *buf, void *v)
+{
+	int result = 0;
+	fg_get_battery_voltage(&g_fgChip->fg, &result);
+	BAT_DBG("%d\n",result);
+	seq_printf(buf, "%d\n", result);
+	return 0;
+}
+
+static int batt_voltage_proc_open(struct inode *inode, struct  file *file)
+{
+    return single_open(file, batt_voltage_proc_read, NULL);
+}
+
+static void create_batt_voltage_proc_file(void)
+{
+	static const struct file_operations proc_fops = {
+		.owner = THIS_MODULE,
+		.open =  batt_voltage_proc_open,
+		.read = seq_read,
+		.release = single_release,
+	};
+	struct proc_dir_entry *proc_file = proc_create("driver/batt_voltage", 0444, NULL, &proc_fops);
+	if (!proc_file) {
+		BAT_DBG_E("[Proc]%s failed!\n", __func__);
+	}
+	return;
+}
+/*---proc batt_voltage Interface---*/
+
+static int gaugeIC_status_proc_read(struct seq_file *buf, void *v)
+{
+
+        int result = 0, val = 0;
+        if (fg_get_battery_current(&g_fgChip->fg, &val) == 0) {
+                result = 1;
+        }
+
+        BAT_DBG("%d\n",result);
+        seq_printf(buf, "%d\n", result);
+        return 0;
+}
+
+static int gaugeIC_status_proc_open(struct inode *inode, struct  file *file)
+{
+    return single_open(file, gaugeIC_status_proc_read, NULL);
+}
+
+static void create_gaugeIC_status_proc_file(void)
+{
+        static const struct file_operations proc_fops = {
+                .owner = THIS_MODULE,
+                .open =  gaugeIC_status_proc_open,
+                .read = seq_read,
+                .release = single_release,
+        };
+        struct proc_dir_entry *proc_file = proc_create("driver/gaugeIC_status", 0444, NULL, &proc_fops);
+        if (!proc_file) {
+                BAT_DBG_E("failed!\n");
+        }
+        return;
+}
+
+#define BATT_51K                "cos_51K"
+#define BATT_UNKNOWN    "Unknown Battery"
+static int batt_type_proc_read(struct seq_file *buf, void *v)
+{
+        int result = 0;
+        char model[32] = "";
+
+        result = g_fgChip->fg.batt_id_ohms;
+        if (!result) {
+                snprintf(model, sizeof(model), "%s", BATT_UNKNOWN);
+                goto end;
+        }
+
+        if (ATD_Is_battID_within_range(BATT_ID_CRITERIA))
+                snprintf(model, sizeof(model), "%s", BATT_51K);
+        else
+                snprintf(model, sizeof(model), "%s", BATT_UNKNOWN);
+
+end:
+        seq_printf(buf, "%s\n", model);
+        BAT_DBG("%dohms, %s\n", result, model);
+
+        return 0;
+}
+
+static int batt_type_proc_open(struct inode *inode, struct  file *file)
+{
+    return single_open(file, batt_type_proc_read, NULL);
+}
+
+static void create_batt_type_proc_file(void)
+{
+        static const struct file_operations proc_fops = {
+                .owner = THIS_MODULE,
+                .open =  batt_type_proc_open,
+                .read = seq_read,
+                .release = single_release,
+        };
+        struct proc_dir_entry *proc_file = proc_create("driver/batt_type", 0444, NULL, &proc_fops);
+        if (!proc_file) {
+                BAT_DBG_E("failed!\n");
+        }
+        return;
+}
+
+static int battID_status_proc_read(struct seq_file *buf, void *v)
+{
+        int result = 0;
+
+        result= g_fgChip->fg.batt_id_ohms;
+
+        if(!result)
+                seq_printf(buf, "FAIL\n");
+        else
+                seq_printf(buf, "PASS\n");
+
+        BAT_DBG("%d\n",result);
+
+        return 0;
+}
+
+static int battID_status_proc_open(struct inode *inode, struct  file *file)
+{
+    return single_open(file, battID_status_proc_read, NULL);
+}
+
+static void create_battID_status_proc_file(void)
+{
+        static const struct file_operations proc_fops = {
+                .owner = THIS_MODULE,
+                .open =  battID_status_proc_open,
+                .read = seq_read,
+                .release = single_release,
+        };
+        struct proc_dir_entry *proc_file = proc_create("driver/battID_status", 0444, NULL, &proc_fops);
+        if (!proc_file) {
+                BAT_DBG_E("[Proc] failed!\n");
+        }
+        return;
+}
+//ASUS_BSP ---
 
 static void fg_gen4_cleanup(struct fg_gen4_chip *chip)
 {
@@ -7333,13 +7101,7 @@ static void fg_gen4_cleanup(struct fg_gen4_chip *chip)
 		fg_gen4_exit_soc_scale(chip);
 
 	cancel_delayed_work_sync(&fg->profile_load_work);
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	cancel_delayed_work_sync(&fg->empty_restart_fg_work);
-#endif
 	cancel_delayed_work_sync(&fg->sram_dump_work);
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	cancel_delayed_work_sync(&fg->soc_work);
-#endif
 	cancel_work_sync(&chip->pl_current_en_work);
 
 	power_supply_unreg_notifier(&fg->nb);
@@ -7372,9 +7134,9 @@ static void fg_gen4_post_init(struct fg_gen4_chip *chip)
 		return;
 
 	/* Disable all wakeable IRQs for a debug battery */
-	vote(fg->delta_bsoc_irq_en_votable, DEBUG_BOARD_VOTER, false, 0);
-	vote(chip->delta_esr_irq_en_votable, DEBUG_BOARD_VOTER, false, 0);
-	vote(chip->mem_attn_irq_en_votable, DEBUG_BOARD_VOTER, false, 0);
+	vote(fg->delta_bsoc_irq_en_votable, FG_DEBUG_BOARD_VOTER, false, 0);
+	vote(chip->delta_esr_irq_en_votable, FG_DEBUG_BOARD_VOTER, false, 0);
+	vote(chip->mem_attn_irq_en_votable, FG_DEBUG_BOARD_VOTER, false, 0);
 
 	for (i = 0; i < FG_GEN4_IRQ_MAX; i++) {
 		if (fg->irqs[i].irq && fg->irqs[i].wakeable) {
@@ -7391,36 +7153,712 @@ static void fg_gen4_post_init(struct fg_gen4_chip *chip)
 	fg_dbg(fg, FG_STATUS, "Disabled wakeable irqs for debug board\n");
 }
 
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-#define IBAT_OLD_WORD		317
-#define IBAT_OLD_OFFSET		0
-#define BATT_CURRENT_NUMR		488281
-#define BATT_CURRENT_DENR		1000
-int fg_get_batt_isense(struct fg_dev *fg, int *val)
+//ASUS_BSP battery safety upgrade +++
+static int batt_safety_proc_show(struct seq_file *buf, void *data)
 {
-	int rc;
-	u8 buf[2];
-	int64_t temp = 0;
+	int rc =0;
 
-	rc = fg_sram_read(fg, IBAT_OLD_WORD, IBAT_OLD_OFFSET, buf, 2,
-			FG_IMA_DEFAULT);
-	if (rc < 0) {
-		pr_err("Error in reading %04x[%d] rc=%d\n", IBAT_OLD_WORD,
-				IBAT_OLD_OFFSET, rc);
-		return rc;
-	}
-
-	temp = buf[0] | buf[1] << 8;
-
-	/* Sign bit is bit 15 */
-	temp = sign_extend32(temp, 15);
-	*val = div_s64((s64)temp * BATT_CURRENT_NUMR, BATT_CURRENT_DENR);
-	pr_info("read batt isense: %d[%d]%d\n",
-			(*val)/10, *val, (*val)/1000);
+	rc = file_op(CYCLE_COUNT_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+	(char *)&g_cycle_count_data, sizeof(struct CYCLE_COUNT_DATA), FILE_OP_WRITE);
+	if(rc < 0 )
+		BAT_DBG_E("write cycle count file error\n");
+	
+	seq_printf(buf, "---show battery safety value---\n");
+	seq_printf(buf, "cycle_count:%d\n", g_cycle_count_data.cycle_count);
+	seq_printf(buf, "battery_total_time:%lu\n", g_cycle_count_data.battery_total_time);
+	seq_printf(buf, "high_temp_total_time:%lu\n", g_cycle_count_data.high_temp_total_time);
+	seq_printf(buf, "high_vol_total_time:%lu\n", g_cycle_count_data.high_vol_total_time);
+	seq_printf(buf, "high_temp_vol_time:%lu\n", g_cycle_count_data.high_temp_vol_time);
+	seq_printf(buf, "reload_condition:%d\n", g_cycle_count_data.reload_condition);
 
 	return 0;
 }
+static int batt_safety_proc_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, batt_safety_proc_show, NULL);
+}
+
+static void asus_judge_reload_condition(struct fg_dev *fg);
+static ssize_t batt_safety_proc_write(struct file *file,const char __user *buffer,size_t count,loff_t *pos)
+{
+	int value=0;
+	unsigned long time = 0;
+	char buf[30] = {0};
+	size_t buf_size;
+	char *start = buf;
+
+	buf_size = min(count, (size_t)(sizeof(buf)-1));
+	if (copy_from_user(buf, buffer, buf_size)) {
+		BAT_DBG_E("Failed to copy from user\n");
+		return -EFAULT;
+	}
+	buf[buf_size] = 0;
+
+	sscanf(start, "%d", &value);
+	while (*start++ != ' ');
+	sscanf(start, "%lu", &time);
+
+	write_test_value = value;
+
+	switch(value){
+		case 1:
+			g_cycle_count_data.battery_total_time = time;
+		break;
+		case 2:
+			g_cycle_count_data.cycle_count = (int)time;
+		break;
+		case 3:
+			g_cycle_count_data.high_temp_vol_time = time;
+		break;
+		case 4:
+			g_cycle_count_data.high_temp_total_time = time;
+		break;
+		case 5:
+			g_cycle_count_data.high_vol_total_time = time;
+		break;
+		default:
+			BAT_DBG("input error!Now return\n");
+			return count;
+	}
+	asus_judge_reload_condition(g_fg);
+	BAT_DBG("value=%d;time=%lu\n", value, time);
+
+	return count;
+}
+
+static const struct file_operations batt_safety_fops = {
+	.owner = THIS_MODULE,
+	.open = batt_safety_proc_open,
+	.read = seq_read,
+	.write = batt_safety_proc_write,
+	.release = single_release,
+};
+
+static int batt_safety_csc_proc_show(struct seq_file *buf, void *data)
+{
+	int rc =0;
+
+	rc = file_op(CYCLE_COUNT_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+	(char *)&g_cycle_count_data, sizeof(struct CYCLE_COUNT_DATA), FILE_OP_WRITE);
+	if(rc < 0 )
+		BAT_DBG_E("write cycle count file error\n");
+	
+	seq_printf(buf, "---show battery safety value---\n");
+	seq_printf(buf, "cycle_count:%d\n", g_cycle_count_data.cycle_count);
+	seq_printf(buf, "battery_total_time:%lu\n", g_cycle_count_data.battery_total_time);
+	seq_printf(buf, "high_temp_total_time:%lu\n", g_cycle_count_data.high_temp_total_time);
+	seq_printf(buf, "high_vol_total_time:%lu\n", g_cycle_count_data.high_vol_total_time);
+	seq_printf(buf, "high_temp_vol_time:%lu\n", g_cycle_count_data.high_temp_vol_time);
+	seq_printf(buf, "reload_condition:%d\n", g_cycle_count_data.reload_condition);
+
+	return 0;
+}
+static int batt_safety_csc_proc_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, batt_safety_csc_proc_show, NULL);
+}
+
+static int batt_safety_csc_erase(void){
+	int rc =0;
+	char buf[1]={0};
+
+	g_cycle_count_data.battery_total_time = 0;
+	g_cycle_count_data.cycle_count = 0;
+	g_cycle_count_data.high_temp_total_time = 0;
+	g_cycle_count_data.high_temp_vol_time = 0;
+	g_cycle_count_data.high_vol_total_time = 0;
+	g_cycle_count_data.reload_condition = 0;
+
+	rc = file_op(CYCLE_COUNT_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+	(char *)&g_cycle_count_data, sizeof(struct CYCLE_COUNT_DATA), FILE_OP_WRITE);
+	if(rc < 0 )
+		BAT_DBG_E("%s:Write file:%s err!\n", __FUNCTION__, CYCLE_COUNT_FILE_NAME);
+
+	rc = file_op(BAT_PERCENT_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+		(char *)&buf, sizeof(char), FILE_OP_WRITE);
+	if(rc<0)
+		BAT_DBG_E("%s:Write file:%s err!\n", __FUNCTION__, BAT_PERCENT_FILE_NAME);
+
+	BAT_DBG("%s Done! rc(%d)\n",__FUNCTION__,rc);
+	return rc;
+}
+
+int batt_safety_csc_backup(void){
+	int rc = 0;
+	struct CYCLE_COUNT_DATA buf;
+//	char buf2[1]={0};
+
+	rc = file_op(CYCLE_COUNT_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+		(char*)&buf, sizeof(struct CYCLE_COUNT_DATA), FILE_OP_READ);
+	if(rc < 0) {
+		BAT_DBG_E("Read cycle count file failed!\n");
+		return rc;
+	}
+
+	rc = file_op(CYCLE_COUNT_SD_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+	(char *)&buf, sizeof(struct CYCLE_COUNT_DATA), FILE_OP_WRITE);
+	if(rc < 0 ) 
+		BAT_DBG_E("Write cycle count file failed!\n");
+#if 0
+	rc = file_op(BAT_PERCENT_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+		(char*)&buf2, sizeof(char), FILE_OP_READ);
+	if(rc < 0) {
+		BAT_DBG_E("Read cycle count percent file failed!\n");
+		return rc;
+	}
+
+	rc = file_op(BAT_PERCENT_SD_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+	(char *)&buf2, sizeof(char), FILE_OP_WRITE);
+	if(rc < 0 ) 
+		BAT_DBG_E("Write cycle count percent file failed!\n");
 #endif
+	BAT_DBG("%s Done! rc(%d)\n",__FUNCTION__,rc);
+	return rc;
+}
+
+static int batt_safety_csc_restore(void){
+	int rc = 0;
+	struct CYCLE_COUNT_DATA buf;
+	char buf2[1]={0};
+
+	rc = file_op(CYCLE_COUNT_SD_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+		(char*)&buf, sizeof(struct CYCLE_COUNT_DATA), FILE_OP_READ);
+	if(rc < 0) {
+		BAT_DBG_E("Read cycle count file failed!\n");
+		return rc;
+	}
+
+	rc = file_op(CYCLE_COUNT_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+	(char *)&buf, sizeof(struct CYCLE_COUNT_DATA), FILE_OP_WRITE);
+	if(rc < 0 ) 
+		BAT_DBG_E("Write cycle count file failed!\n");
+
+	rc = file_op(BAT_PERCENT_SD_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+		(char*)&buf2, sizeof(char), FILE_OP_READ);
+	if(rc < 0) {
+		BAT_DBG_E("Read cycle count percent file failed!\n");
+		return rc;
+	}
+
+	rc = file_op(BAT_PERCENT_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+	(char *)&buf2, sizeof(char), FILE_OP_WRITE);
+	if(rc < 0 ) 
+		BAT_DBG_E("Write cycle count percent file failed!\n");
+
+	init_batt_cycle_count_data();
+	BAT_DBG("%s Done! rc(%d)\n",__FUNCTION__,rc);
+	return rc;
+}
+
+static void batt_safety_csc_stop(void){
+
+	cancel_delayed_work(&battery_safety_work);
+	BAT_DBG("Done! \n");
+}
+
+static void batt_safety_csc_start(void){
+
+	schedule_delayed_work(&battery_safety_work, 0);
+	BAT_DBG("Done! \n");
+}
+
+//ASUS_BS battery health upgrade +++
+static void batt_health_upgrade_debug_enable(bool enable){
+
+	g_health_debug_enable = enable;
+	BAT_DBG("%d\n",g_health_debug_enable);
+}
+
+static void batt_health_upgrade_enable(bool enable){
+
+	g_health_upgrade_enable = enable;
+	BAT_DBG("%d\n",g_health_upgrade_enable);
+}
+
+static int batt_health_config_proc_show(struct seq_file *buf, void *data)
+{
+	int count=0, i=0;
+	unsigned long long bat_health_accumulate=0;
+	
+	seq_printf(buf, "start level:%d\n", g_health_upgrade_start_level);
+	seq_printf(buf, "end level:%d\n", g_health_upgrade_end_level);
+	seq_printf(buf, "upgrade time:%d\n", g_health_upgrade_upgrade_time);
+
+	for(i=1;i<BAT_HEALTH_NUMBER_MAX;i++){
+		if(g_bat_health_data_backup[i].health!=0){
+			count++;
+			bat_health_accumulate += g_bat_health_data_backup[i].health;
+		}
+	}
+	g_bat_health_avg = bat_health_accumulate/count;	
+	seq_printf(buf, "health_avg: %d\n", g_bat_health_avg);
+
+	return 0;
+}
+static int batt_health_config_proc_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, batt_health_config_proc_show, NULL);
+}
+
+static ssize_t batt_health_config_write(struct file *file,const char __user *buffer,size_t count,loff_t *pos)
+{
+	int command=0;
+	int value = 0;
+	char buf[30] = {0};
+	size_t buf_size;
+	char *start = buf;
+
+	buf_size = min(count, (size_t)(sizeof(buf)-1));
+	if (copy_from_user(buf, buffer, buf_size)) {
+		BAT_DBG_E("Failed to copy from user\n");
+		return -EFAULT;
+	}
+	buf[buf_size] = 0;
+
+	sscanf(start, "%d", &command);
+	while (*start++ != ' ');
+	sscanf(start, "%d", &value);
+
+	switch(command){
+		case 1:
+			g_health_upgrade_start_level = value;
+			BAT_DBG("health upgrade start_level = %d;\n", value);
+		break;
+		case 2:
+			g_health_upgrade_end_level = value;
+			BAT_DBG("health upgrade end_level = %d;\n", value);
+		break;
+		case 3:
+			g_health_upgrade_upgrade_time = value;
+			BAT_DBG("health upgrade time = %d;\n", value);
+		break;
+		default:
+			BAT_DBG("input error!Now return\n");
+			return count;
+	}
+
+	return count;
+}
+
+static const struct file_operations batt_health_config_fops = {
+	.owner = THIS_MODULE,
+	.open = batt_health_config_proc_open,
+	.read = seq_read,
+	.write = batt_health_config_write,
+	.release = single_release,
+};
+
+//ASUS_BS battery health upgrade ---
+
+#if 0
+static int batt_safety_csc_getcyclecount(void){
+	char buf[30]={0};
+	int rc;
+
+	sprintf(buf, "%d\n", g_cycle_count_data.cycle_count);
+	BAT_DBG("cycle_count=%d\n", g_cycle_count_data.cycle_count);
+
+	rc = file_op(BAT_CYCLE_SD_FILE_NAME, CYCLE_COUNT_DATA_OFFSET,
+		(char *)&buf, sizeof(char)*30, FILE_OP_WRITE);
+	if(rc<0)
+		pr_err("%s:Write file:%s err!\n", __FUNCTION__, BAT_CYCLE_SD_FILE_NAME);
+
+
+	BAT_DBG("%s Done! rc(%d)\n",__FUNCTION__,rc);
+	return rc;
+}
+#endif
+
+static ssize_t batt_safety_csc_proc_write(struct file *file,const char __user *buffer,size_t count,loff_t *pos)
+{
+	int value=0;
+	char buf[2] = {0};
+	size_t buf_size;
+	char *start = buf;
+
+	buf_size = min(count, (size_t)(sizeof(buf)-1));
+	if (copy_from_user(buf, buffer, buf_size)) {
+		BAT_DBG_E("Failed to copy from user\n");
+		return -EFAULT;
+	}
+	buf[buf_size] = 0;
+
+	sscanf(start, "%d", &value);
+
+	switch(value){
+		case 0: //erase battery safety
+			batt_safety_csc_erase();
+			break;
+		case 1: //backup battery safety
+			batt_safety_csc_backup();
+			break;
+		case 2: //restore battery safety
+			batt_safety_csc_restore();
+			break;
+		case 3: //stop battery safety upgrade
+			batt_safety_csc_stop();
+			break;
+		case 4: //start safety upgrade
+			batt_safety_csc_start();
+			break;
+		case 5: // disable battery health debug log
+			batt_health_upgrade_debug_enable(false);
+			break;
+		case 6: // enable battery health debug log
+			batt_health_upgrade_debug_enable(true);
+			break;
+		case 7: // disable battery health upgrade
+			batt_health_upgrade_enable(false);
+			break;
+		case 8: // enable battery health upgrade
+			batt_health_upgrade_enable(true);
+			break;
+		case 9: //initial battery safety upgrade
+			init_batt_cycle_count_data();
+			break;
+		default:
+			BAT_DBG_E("input error!Now return\n");
+			return count;
+	}
+
+	return count;
+}
+
+static const struct file_operations batt_safety_csc_fops = {
+	.owner = THIS_MODULE,
+	.open = batt_safety_csc_proc_open,
+	.read = seq_read,
+	.write = batt_safety_csc_proc_write,
+	.release = single_release,
+};
+
+static int cycle_count_proc_show(struct seq_file *buf, void *data)
+{
+	seq_printf(buf, "---show cycle count value---\n");
+
+#if 0  //for debug
+	get_asus_cycle_count(&g_cycle_count_data.cycle_count);
+
+	seq_printf(buf,"cycle[%d,%d,%d,%d,%d,%d,%d,%d]\n", 
+		g_fgChip->counter->count[0],g_fgChip->counter->count[1],g_fgChip->counter->count[2],
+		g_fgChip->counter->count[3],g_fgChip->counter->count[4],g_fgChip->counter->count[5],
+		g_fgChip->counter->count[6],g_fgChip->counter->count[7]);
+#endif
+
+	seq_printf(buf, "cycle count:%d\n", g_cycle_count_data.cycle_count);
+
+	return 0;
+}
+
+static int cycle_count_proc_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, cycle_count_proc_show, NULL);
+}
+
+static const struct file_operations cycle_count_fops = {
+	.owner = THIS_MODULE,
+	.open = cycle_count_proc_open,
+	.read = seq_read,
+	.release = single_release,
+};
+
+static int condition_value_proc_show(struct seq_file *buf, void *data)
+{
+	if(!g_fg){
+		BAT_DBG_E("chip oem is NULL!");
+		return -1;
+	}
+
+	seq_printf(buf, "---show condition value---\n");
+	seq_printf(buf, "condition1 battery time %lu\n", g_fg->condition1_battery_time);
+	seq_printf(buf, "condition2 battery time %lu\n", g_fg->condition2_battery_time);
+	seq_printf(buf, "condition1 cycle count %d\n", g_fg->condition1_cycle_count);
+	seq_printf(buf, "condition2 cycle count %d\n", g_fg->condition2_cycle_count);
+	seq_printf(buf, "condition1 temp time %lu\n", g_fg->condition1_temp_time);
+	seq_printf(buf, "condition2 temp time %lu\n", g_fg->condition2_temp_time);
+	seq_printf(buf, "condition1 temp&vol time %lu\n", g_fg->condition1_temp_vol_time);
+	seq_printf(buf, "condition2 temp&vol time %lu\n", g_fg->condition2_temp_vol_time);
+	seq_printf(buf, "condition1 vol time %lu\n", g_fg->condition1_vol_time);
+	seq_printf(buf, "condition2 vol time %lu\n", g_fg->condition2_vol_time);
+
+	return 0;
+}
+
+static int condition_value_proc_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, condition_value_proc_show, NULL);
+}
+
+static ssize_t condition_value_proc_write(struct file *file,const char __user *buffer,size_t count,loff_t *pos)
+{
+	int value = 0;
+	unsigned long condition1_time = 0;
+	unsigned long condition2_time = 0;
+	char buf[count];
+	char *start = buf;
+
+	if(!g_fgChip){
+		BAT_DBG_E("g_fgChip is NULL!");
+		return count;
+	}
+
+	if (copy_from_user(buf, buffer, count-1)) {
+		BAT_DBG_E("Failed to copy from user\n");
+		return -EFAULT;
+	}
+	buf[count] = 0;
+
+	sscanf(start, "%d", &value);
+	while (*start++ != ' ');
+	sscanf(start, "%lu", &condition1_time);
+	while (*start++ != ' ');
+	sscanf(start, "%lu", &condition2_time);
+
+	if(value && condition2_time <= condition1_time){
+		BAT_DBG_E("input value error,please input correct value!\n");
+		return count;
+	}
+
+	switch(value){
+		case 0:
+			init_battery_safety(g_fg);
+			g_cycle_count_data.reload_condition = 0;
+		break;
+		case 1:
+			g_fg->condition1_battery_time = condition1_time;
+			g_fg->condition2_battery_time = condition2_time;
+		break;
+		case 2:
+			g_fg->condition1_cycle_count = (int)condition1_time;
+			g_fg->condition2_cycle_count = (int)condition2_time;
+		break;
+		case 3:
+			g_fg->condition1_temp_vol_time = condition1_time;
+			g_fg->condition2_temp_vol_time = condition2_time;
+		break;
+		case 4:
+			g_fg->condition1_temp_time = condition1_time;
+			g_fg->condition2_temp_time = condition2_time;
+		break;
+		case 5:
+			g_fg->condition1_vol_time = condition1_time;
+			g_fg->condition2_vol_time = condition2_time;
+		break;
+	}
+
+	BAT_DBG("value=%d;condition1_time=%lu;condition2_time=%lu\n", value, condition1_time, condition2_time);
+	return count;
+}
+
+static const struct file_operations condition_value_fops = {
+	.owner = THIS_MODULE,
+	.open = condition_value_proc_open,
+	.read = seq_read,
+	.write = condition_value_proc_write,
+	.release = single_release,
+};
+
+static void create_batt_cycle_count_proc_file(void)
+{
+	struct proc_dir_entry *asus_batt_cycle_count_dir = proc_mkdir("Batt_Cycle_Count", NULL);
+	struct proc_dir_entry *asus_batt_cycle_count_proc_file = proc_create("cycle_count", 0666,
+		asus_batt_cycle_count_dir, &cycle_count_fops);
+	struct proc_dir_entry *asus_batt_batt_safety_proc_file = proc_create("batt_safety", 0666,
+		asus_batt_cycle_count_dir, &batt_safety_fops);
+	struct proc_dir_entry *asus_batt_batt_safety_csc_proc_file = proc_create("batt_safety_csc", 0666,
+		asus_batt_cycle_count_dir, &batt_safety_csc_fops);
+	struct proc_dir_entry *asus_batt_safety_condition_proc_file = proc_create("condition_value", 0666,
+		asus_batt_cycle_count_dir, &condition_value_fops);
+	struct proc_dir_entry *batt_health_config_proc_file = proc_create("batt_health_config", 0666,
+		asus_batt_cycle_count_dir, &batt_health_config_fops);
+
+	if (!asus_batt_cycle_count_dir)
+		printk("batt_cycle_count_dir create failed!\n");
+	if (!asus_batt_cycle_count_proc_file)
+		printk("batt_cycle_count_proc_file create failed!\n");
+	if(!asus_batt_batt_safety_proc_file)
+		printk("batt_safety_proc_file create failed!\n");
+	if(!asus_batt_batt_safety_csc_proc_file)
+		printk("batt_safety_csc_proc_file create failed!\n");
+	if (!asus_batt_safety_condition_proc_file)
+		printk(" create asus_batt_safety_condition_proc_file failed!\n");
+	if (!batt_health_config_proc_file)
+		printk(" create batt_health_config_proc_file failed!\n");
+}
+
+//Write back batt_cyclecount data before restart/shutdown 
+static int reboot_shutdown_prep(struct notifier_block *this,
+			      unsigned long event, void *ptr)
+{
+	switch(event) {
+	case SYS_RESTART:
+	case SYS_POWER_OFF:
+		/* Write data back to emmc */
+		write_back_cycle_count_data();
+		break;
+	default:
+		break;
+	}
+	return NOTIFY_DONE;
+}
+/*  Call back function for reboot notifier chain  */
+static struct notifier_block reboot_blk = {
+	.notifier_call	= reboot_shutdown_prep,
+};
+//ASUS_BSP battery safety upgrade ---
+
+//[+++]Add log to show charging status in ASUSEvtlog.txt
+static char *charging_stats[] = {
+	"UNKNOWN",
+	"CHARGING",
+	"DISCHARGING",
+	"NOT_CHARGING",
+	"FULL"
+};
+static char *charging_mode[] = {
+	"UNKNOWN",
+	"NONE",
+	"TRICKLE",
+	"FAST",
+	"TAPER"
+};
+
+extern char *ufp_type[];
+extern char *health_type[];
+//[---]Add log to show charging status in ASUSEvtlog.txt
+
+//[+++]Add log to show charging status/type in ASUSEvtlog.txt
+static int get_bat_charging_status(struct fg_dev *fg)
+{
+	int rc = 0;
+	union power_supply_propval prop = {0, };
+
+	if (!fg->batt_psy)
+		fg->batt_psy = power_supply_get_by_name("battery");
+
+	if (fg->batt_psy) {
+		rc = fg->batt_psy->desc->get_property(fg->batt_psy,
+				POWER_SUPPLY_PROP_STATUS,
+				&prop);
+		if (rc)
+				pr_err("could't get charging status : %d\n", rc);
+	}
+	return prop.intval;
+}
+static int get_bat_charging_mode(struct fg_dev *chip)
+{
+		int rc = 0;
+			union power_supply_propval prop = {0, };
+
+		if (!chip->batt_psy)
+			chip->batt_psy = power_supply_get_by_name("battery");
+
+		if (chip->batt_psy) {
+			rc = chip->batt_psy->desc->get_property(chip->batt_psy,
+				POWER_SUPPLY_PROP_CHARGE_TYPE,
+				&prop);
+			if (rc)
+				pr_err("could't get charging mode : %d\n", rc);
+		}
+		return prop.intval;
+}
+//[---]Add log to show charging status/type in ASUSEvtlog.txt
+
+
+
+//[+++]Add to print the gauge status regularly
+static struct delayed_work update_gauge_status_work;
+static struct timespec g_last_print_time;
+void qpnp_smbcharger_polling_data_worker(int time);
+//extern int CHG_TYPE_file(void);
+extern const char *asus_get_apsd_result(void);
+extern int asus_get_ufp_mode(void);
+extern int asus_get_batt_health(void);
+extern bool smartchg_stop_flag;
+static int print_battery_status(void) {
+		int bat_vol, bat_cur, bat_cap, bat_temp, ufp_mode, bat_health;
+		//char *charge_type;
+		char battInfo[256], additionBattInfo[256];
+		int charge_status, charge_mode, mSoc = 0, bSoc = 0, cSoc = 0, ocv = 0, rc=0;
+		u8 socSts = 0, battSts = 0;
+		const char *apsd_result;
+
+
+		fg_get_battery_voltage(g_fg, &bat_vol);
+		fg_get_battery_current(g_fg, &bat_cur);
+		fg_gen4_get_prop_capacity(g_fg, &bat_cap);
+		fg_gen4_get_battery_temp(g_fg, &bat_temp);
+		
+		charge_status = get_bat_charging_status(g_fg);
+		charge_mode = get_bat_charging_mode(g_fg);
+		apsd_result = asus_get_apsd_result();
+		ufp_mode = asus_get_ufp_mode();
+		bat_health = asus_get_batt_health();
+		rc = fg_read(g_fg, BATT_INFO_INT_RT_STS(g_fg), &battSts, 1);
+		rc = fg_read(g_fg, BATT_SOC_INT_RT_STS(g_fg), &socSts, 1);
+
+		fg_get_msoc_raw(g_fg, &mSoc);
+		fg_get_sram_prop(g_fg, FG_SRAM_BATT_SOC, &bSoc);
+		fg_gen4_get_charge_counter(g_fgChip, &cSoc);
+		fg_get_sram_prop(g_fg, FG_SRAM_OCV, &ocv);
+		bSoc = (u32)bSoc >> 24;
+
+
+		snprintf(battInfo, sizeof(battInfo), "report Capacity ==>%d, FCC:%dmAh, BMS:%d, V:%dmV, Cur:%dmA, ",
+			bat_cap,
+			(int)g_fgChip->cl->nom_cap_uah/1000,
+			bat_cap,
+			bat_vol/1000,
+			bat_cur/1000);
+		snprintf(battInfo, sizeof(battInfo), "%sTemp:%d.%dC, BATID:%d, CHG_Status:%d(%s), CHG_Mode:%s, , APSD_Result:%s, UFP_Mode:%s, BAT_HEALTH:%s, smart:%d\n",
+			battInfo,
+			bat_temp/10,
+			bat_temp%10,
+			g_fg->batt_id_ohms,
+			charge_status,
+			charging_stats[charge_status],
+			charging_mode[charge_mode],
+	                apsd_result,
+	                ufp_type[ufp_mode],
+        	        health_type[bat_health],
+        	        smartchg_stop_flag);
+
+		snprintf(additionBattInfo, sizeof(additionBattInfo), "csoc=%d, bsoc=%d, msoc=%d, ocv=%d, SocSts=%x, BatSts=%x\n",
+			cSoc,
+			bSoc,
+			mSoc,
+			ocv,
+			socSts,
+			battSts);
+
+		ASUSEvtlog("[BAT][Ser]%s", battInfo);
+		BAT_DBG("%s", battInfo);
+		BAT_DBG("%s", additionBattInfo);
+		g_last_print_time = current_kernel_time();
+		return 0;
+}
+void qpnp_smbcharger_polling_data_worker(int time) {
+		cancel_delayed_work(&update_gauge_status_work);
+		schedule_delayed_work(&update_gauge_status_work, time * HZ);
+}
+void static update_gauge_status_worker(struct work_struct *dat)
+{
+		int ret = 0;
+
+		if (!g_fg->profile_load_status) {
+			BAT_DBG("profile not loaded yet, delay 5s\n");
+			qpnp_smbcharger_polling_data_worker(5);
+		} else{
+			ret = print_battery_status();
+			if (ret == 0) {
+				qpnp_smbcharger_polling_data_worker(180);
+			} else{
+				BAT_DBG("charger not ready yet, delay 5s\n");
+				qpnp_smbcharger_polling_data_worker(5);
+			}
+		}
+}
+//[---]Add to print the gauge status regularly
 
 static int fg_gen4_probe(struct platform_device *pdev)
 {
@@ -7428,6 +7866,8 @@ static int fg_gen4_probe(struct platform_device *pdev)
 	struct fg_dev *fg;
 	struct power_supply_config fg_psy_cfg;
 	int rc, msoc, volt_uv, batt_temp;
+	bool state; //ASUS_BSP 
+	BAT_DBG("+++\n"); //ASUS_BSP for debug
 
 	chip = devm_kzalloc(&pdev->dev, sizeof(*chip), GFP_KERNEL);
 	if (!chip)
@@ -7443,48 +7883,15 @@ static int fg_gen4_probe(struct platform_device *pdev)
 	chip->ki_coeff_full_soc[0] = -EINVAL;
 	chip->ki_coeff_full_soc[1] = -EINVAL;
 	chip->esr_soh_cycle_count = -EINVAL;
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	fg->vbat_critical_low_count = 0;
-	fg->vbatt_full_volt_uv = 0;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	fg->curr_cold_thermal_level = 1;
-#endif
-#endif
 	chip->calib_level = -EINVAL;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	fg->fake_authentic = -EINVAL;
-	fg->fake_chip_ok = -EINVAL;
-	fg->batt_fake_temp = -EINVAL;
-	chip->battery_authentic_result = -EINVAL;
-#ifdef CONFIG_MACH_XIAOMI_NABU
-	chip->battery_authentic_slave_result = -EINVAL;
-	chip->battery_chip_ok = -EINVAL;
-	chip->battery_chip_slave_ok = -EINVAL;
-#endif
-	memset(chip->ds_romid, 0, 8);
-#ifdef CONFIG_MACH_XIAOMI_NABU
-	memset(chip->ds_slave_romid, 0, 8);
-#endif
-	memset(chip->ds_status, 0, 8);
-#ifdef CONFIG_MACH_XIAOMI_NABU
-	memset(chip->ds_slave_status, 0, 8);
-#endif
-	memset(chip->ds_page0, 0, 16);
-#ifdef CONFIG_MACH_XIAOMI_NABU
-	memset(chip->ds_slave_page0, 0, 16);
-#endif
-	retry_batt_profile = 0;
-	retry_battery_authentic_result = 0;
-	retry_ds_romid = 0;
-	retry_ds_status = 0;
-	retry_ds_page0 = 0;
-#endif
 	fg->regmap = dev_get_regmap(fg->dev->parent, NULL);
 	if (!fg->regmap) {
 		dev_err(fg->dev, "Parent regmap is unavailable\n");
 		return -ENXIO;
 	}
 
+	g_fgChip = chip; //ASUS_BSP
+	g_fg = fg; //ASUS_BSP
 	mutex_init(&fg->bus_lock);
 	mutex_init(&fg->sram_rw_lock);
 	mutex_init(&fg->charge_full_lock);
@@ -7495,25 +7902,17 @@ static int fg_gen4_probe(struct platform_device *pdev)
 	init_completion(&chip->mem_attn);
 	INIT_WORK(&fg->status_change_work, status_change_work);
 	INIT_WORK(&chip->esr_calib_work, esr_calib_work);
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	INIT_WORK(&chip->vbat_sync_work, vbat_sync_work);
-#endif
 	INIT_WORK(&chip->soc_scale_work, soc_scale_work);
 	INIT_DELAYED_WORK(&fg->profile_load_work, profile_load_work);
 	INIT_DELAYED_WORK(&fg->sram_dump_work, sram_dump_work);
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	INIT_DELAYED_WORK(&fg->soc_work, soc_work_fn);
-	INIT_DELAYED_WORK(&fg->empty_restart_fg_work, empty_restart_fg_work);
-#endif
 	INIT_DELAYED_WORK(&chip->pl_enable_work, pl_enable_work);
+	//ASUS_BSP +++
+	INIT_DELAYED_WORK(&update_gauge_status_work, update_gauge_status_worker);
+	INIT_DELAYED_WORK(&battery_safety_work, battery_safety_worker); //ASUS_BSP battery safety upgrade
+	INIT_DELAYED_WORK(&battery_health_work, battery_health_worker); //battery_health_work
+	//INIT_DELAYED_WORK(&battery_metadata_work, battery_metadata_worker); //battery_metadata_work
+	//ASUS_BSP ---
 	INIT_WORK(&chip->pl_current_en_work, pl_current_en_work);
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	INIT_DELAYED_WORK(&fg->soc_monitor_work, soc_monitor_work);
-	INIT_DELAYED_WORK(&chip->battery_authentic_work, battery_authentic_work);
-	INIT_DELAYED_WORK(&chip->ds_romid_work, ds_romid_work);
-	INIT_DELAYED_WORK(&chip->ds_status_work, ds_status_work);
-	INIT_DELAYED_WORK(&chip->ds_page0_work, ds_page0_work);
-#endif
 
 	fg->awake_votable = create_votable("FG_WS", VOTE_SET_ANY,
 					fg_awake_cb, fg);
@@ -7611,12 +8010,6 @@ static int fg_gen4_probe(struct platform_device *pdev)
 		goto exit;
 	}
 
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	fg->max_verify_psy = power_supply_get_by_name("batt_verify");
-#endif
-#ifdef CONFIG_MACH_XIAOMI_NABU
-	fg->max_verify_slave_psy = power_supply_get_by_name("batt_verify_slave");
-#endif
 	/* Register the power supply */
 	fg_psy_cfg.drv_data = fg;
 	fg_psy_cfg.of_node = NULL;
@@ -7630,16 +8023,6 @@ static int fg_gen4_probe(struct platform_device *pdev)
 		goto exit;
 	}
 
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	if (chip->battery_authentic_result != true
-#ifdef CONFIG_MACH_XIAOMI_NABU
-		|| chip->battery_authentic_slave_result != true
-#endif
-	) {
-		schedule_delayed_work(&chip->battery_authentic_work,
-				msecs_to_jiffies(0));
-	}
-#endif
 	fg->nb.notifier_call = fg_notifier_cb;
 	rc = power_supply_reg_notifier(&fg->nb);
 	if (rc < 0) {
@@ -7686,6 +8069,27 @@ static int fg_gen4_probe(struct platform_device *pdev)
 			msoc, volt_uv, batt_temp, fg->batt_id_ohms);
 	}
 
+	//ASUS_BSP BMMI/SMMI+++
+	create_batt_mili_temp_proc_file();
+	create_batt_current_proc_file();
+	create_batt_voltage_proc_file();
+	create_gaugeIC_status_proc_file();
+	create_batt_type_proc_file();
+	create_battID_status_proc_file();
+	//ASUS_BSP BMMI/SMMI---
+	//ASUS_BSP battery safety upgrade +++
+	init_battery_safety(fg);
+	//init_batt_cycle_count_data();
+	create_batt_cycle_count_proc_file();
+	register_reboot_notifier(&reboot_blk);
+	schedule_delayed_work(&battery_safety_work, 30 * HZ);
+	//ASUS_BSP battery safety upgrade ---
+
+	//ASUS_BSP battery health upgrade +++
+	battery_health_data_reset();
+	schedule_delayed_work(&battery_health_work, 30 * HZ); //battery_health_work
+	//schedule_delayed_work(&battery_metadata_work, BATTERY_METADATA_UPGRADE_TIME * HZ); //battery_metadata_work
+	//ASUS_BSP battery health upgrade ---
 	fg->tz_dev = thermal_zone_of_sensor_register(fg->dev, 0, fg,
 							&fg_gen4_tz_ops);
 	if (IS_ERR_OR_NULL(fg->tz_dev)) {
@@ -7700,29 +8104,40 @@ static int fg_gen4_probe(struct platform_device *pdev)
 		schedule_delayed_work(&fg->profile_load_work, 0);
 
 	fg_gen4_post_init(chip);
+	
+	qpnp_smbcharger_polling_data_worker(5);//ASUS_BSP Start the status report of fuel gauge
+    //ASUS_BSP +++
+	fg->bat_ver_extcon = extcon_dev_allocate(asus_fg_extcon_cable);
+	if (IS_ERR(fg->bat_ver_extcon)) {
+		rc = PTR_ERR(fg->bat_ver_extcon);
+		dev_err(fg->dev, "[BAT][CHG] failed to allocate ASUS bat_ver_extcon device rc=%d\n", rc);
+	}
+	asus_extcon_set_fnode_name(fg->bat_ver_extcon, "battery");
+	rc = extcon_dev_register(fg->bat_ver_extcon);
+	if (rc < 0) {
+		dev_err(fg->dev, "[BAT][CHG] failed to register ASUS bat_ver_extcon device rc=%d\n", rc);
+	}
+	asus_extcon_set_name(fg->bat_ver_extcon, "C11P1806-O-01-0001-16.1220.1907.183");
 
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	schedule_delayed_work(&fg->soc_work, 0);
+	fg->bat_id_extcon = extcon_dev_allocate(asus_fg_extcon_cable);
+	if (IS_ERR(fg->bat_id_extcon)) {
+		rc = PTR_ERR(fg->bat_id_extcon);
+		dev_err(fg->dev, "[BAT][CHG] failed to allocate ASUS bat_id_extcon device rc=%d\n", rc);
+	}
+	asus_extcon_set_fnode_name(fg->bat_id_extcon, "battery_id");
+	rc = extcon_dev_register(fg->bat_id_extcon);
+	if (rc < 0) {
+		dev_err(fg->dev, "[BAT][CHG] failed to register ASUS bat_id_extcon device rc=%d\n", rc);
+	}
 
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	fg->param.batt_soc = -EINVAL;
-	schedule_delayed_work(&fg->soc_monitor_work,
-				msecs_to_jiffies(MONITOR_SOC_WAIT_MS));
-#endif
+	state = ATD_Is_battID_within_range(BATT_ID_CRITERIA);
+	asus_extcon_set_state_sync(fg->bat_id_extcon, state);
 
-	/*
-	 * if vbat is above 3.7V and msoc is 0% and battery temperature is
-	 * above 15 degree, we restart fg to do new first soc calculate to
-	 * improve user experience when device is shutdown in cold then
-	 * try to power on in normal temperature room.
-	 */
-	if ((volt_uv >= VBAT_RESTART_FG_EMPTY_UV)
-			&& (msoc == 0) && (batt_temp >= TEMP_THR_RESTART_FG))
-		schedule_delayed_work(&fg->empty_restart_fg_work,
-				msecs_to_jiffies(RESTART_FG_START_WORK_MS));
-#endif
-
+//ASUS_BSP ---
 	pr_debug("FG GEN4 driver probed successfully\n");
+
+	BAT_DBG("---\n"); //ASUS_BSP for debug
+
 	return 0;
 exit:
 	fg_gen4_cleanup(chip);
@@ -7742,9 +8157,6 @@ static void fg_gen4_shutdown(struct platform_device *pdev)
 	struct fg_gen4_chip *chip = dev_get_drvdata(&pdev->dev);
 	struct fg_dev *fg = &chip->fg;
 	int rc, bsoc;
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	int msoc;
-#endif
 
 	fg_unregister_interrupts(fg, chip, FG_GEN4_IRQ_MAX);
 
@@ -7758,25 +8170,13 @@ static void fg_gen4_shutdown(struct platform_device *pdev)
 				rc);
 	}
 
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	rc = fg_gen4_get_prop_capacity(fg, &msoc);
-	if (rc < 0) {
-		pr_err("Error in getting capacity, rc=%d\n", rc);
-		return;
-	}
-#endif
-
 	rc = fg_get_sram_prop(fg, FG_SRAM_BATT_SOC, &bsoc);
 	if (rc < 0) {
 		pr_err("Error in getting BATT_SOC, rc=%d\n", rc);
 		return;
 	}
 
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	if (fg->charge_full || (msoc == 100)) {
-#else
 	if (fg->charge_full) {
-#endif
 		/* We need 2 most significant bytes here */
 		bsoc = (u32)bsoc >> 16;
 
@@ -7800,9 +8200,6 @@ static int fg_gen4_suspend(struct device *dev)
 	struct fg_gen4_chip *chip = dev_get_drvdata(dev);
 	struct fg_dev *fg = &chip->fg;
 
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	cancel_delayed_work_sync(&fg->soc_work);
-#endif
 	cancel_delayed_work_sync(&chip->ttf->ttf_work);
 	if (fg_sram_dump)
 		cancel_delayed_work_sync(&fg->sram_dump_work);
@@ -7813,29 +8210,21 @@ static int fg_gen4_resume(struct device *dev)
 {
 	struct fg_gen4_chip *chip = dev_get_drvdata(dev);
 	struct fg_dev *fg = &chip->fg;
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	int val = 0;
-#endif
 
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	if (!fg->input_present)
-		fg_get_batt_isense(fg, &val);
+//ASUS_BSP BATTERY+++
+        struct timespec mtNow;
 
-	schedule_delayed_work(
-			&fg->soc_work, msecs_to_jiffies(SOC_WORK_MS));
-#endif
+        mtNow = current_kernel_time();
+        if (mtNow.tv_sec - g_last_print_time.tv_sec >= REPORT_CAPACITY_POLLING_TIME) {
+                qpnp_smbcharger_polling_data_worker(0);
+        }
+
+//ASUS_BSP BATTERY ---
 
 	schedule_delayed_work(&chip->ttf->ttf_work, 0);
 	if (fg_sram_dump)
 		schedule_delayed_work(&fg->sram_dump_work,
 				msecs_to_jiffies(fg_sram_dump_period_ms));
-
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	fg->param.update_now = true;
-	schedule_delayed_work(&fg->soc_monitor_work,
-				msecs_to_jiffies(MONITOR_SOC_WAIT_MS));
-#endif
-
 	return 0;
 }
 
@@ -7860,21 +8249,6 @@ static struct platform_driver fg_gen4_driver = {
 	.remove		= fg_gen4_remove,
 	.shutdown	= fg_gen4_shutdown,
 };
-
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-static int __init early_parse_batt_profile_vendor_id(char *p)
-{
-	if (p) {
-		if (!strcmp(p, "0A"))
-			is_batt_vendor_sunwoda = true;
-		else if (!strcmp(p, "0B"))
-			is_batt_vendor_nvt = true;
-	}
-
-	return 0;
-}
-early_param("androidboot.profile_vendor_id", early_parse_batt_profile_vendor_id);
-#endif
 
 module_platform_driver(fg_gen4_driver);
 

@@ -33,6 +33,7 @@
 #include <linux/types.h>
 #include <linux/uaccess.h>
 #include <linux/pmic-voter.h>
+#include <linux/extcon.h>	//ASUS BSP
 
 #define fg_dbg(fg, reason, fmt, ...)			\
 	do {							\
@@ -83,7 +84,7 @@
 #define FG_PARALLEL_EN_VOTER	"fg_parallel_en"
 #define MEM_ATTN_IRQ_VOTER	"fg_mem_attn_irq"
 
-#define DEBUG_BOARD_VOTER	"fg_debug_board"
+#define FG_DEBUG_BOARD_VOTER	"fg_debug_board"
 
 #define BUCKET_COUNT			8
 #define BUCKET_SOC_PCT			(256 / BUCKET_COUNT)
@@ -92,25 +93,11 @@
 
 #define FULL_CAPACITY			100
 #define FULL_SOC_RAW			255
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-#define FULL_SOC_REPORT_THR		250
-#endif
 
 #define DEBUG_BATT_SOC			67
 #define BATT_MISS_SOC			50
 #define ESR_SOH_SOC			50
 #define EMPTY_SOC			0
-
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-#define VBAT_RESTART_FG_EMPTY_UV		3700000
-#define TEMP_THR_RESTART_FG		150
-#define RESTART_FG_START_WORK_MS		1000
-#define RESTART_FG_WORK_MS		2000
-#define EMPTY_REPORT_SOC		1
-
-#define VBAT_CRITICAL_LOW_THR		2800
-#define EMPTY_DEBOUNCE_TIME_COUNT_MAX		5
-#endif
 
 enum prof_load_status {
 	PROFILE_MISSING,
@@ -346,23 +333,12 @@ struct fg_batt_props {
 	char		*batt_profile;
 	int		float_volt_uv;
 	int		vbatt_full_mv;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	int		ffc_vbatt_full_mv;
-#endif
 	int		fastchg_curr_ma;
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	int		nom_cap_uah;
-#endif
 	int		*therm_coeffs;
 	int		therm_ctr_offset;
 	int		therm_pull_up_kohms;
 	int		*rslow_normal_coeffs;
 	int		*rslow_low_coeffs;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	int		ffc_term_curr_ma;
-	int		ffc_low_temp_term_curr_ma;
-	int		ffc_high_temp_term_curr_ma;
-#endif
 };
 
 struct fg_cyc_ctr_data {
@@ -446,39 +422,12 @@ static const struct fg_pt fg_tsmc_osc_table[] = {
 	{  90,		444992 },
 };
 
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-#define BATT_MA_AVG_SAMPLES		8
-struct batt_params {
-	bool		update_now;
-	int		batt_raw_soc;
-	int		batt_soc;
-	int		samples_num;
-	int		samples_index;
-	int		batt_ma_avg_samples[BATT_MA_AVG_SAMPLES];
-	int		batt_ma_avg;
-	int		batt_ma_prev;
-	int		batt_ma;
-	int		batt_mv;
-	int		batt_temp;
-	struct timespec	last_soc_change_time;
-};
-#endif
-
 struct fg_memif {
 	struct fg_dma_address	*addr_map;
 	int			num_partitions;
 	u16			address_max;
 	u8			num_bytes_per_word;
 };
-
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-struct cold_thermal {
-	int index;
-	int temp_l;
-	int temp_h;
-	int curr_th;
-};
-#endif
 
 struct fg_dev {
 	struct thermal_zone_device	*tz_dev;
@@ -492,12 +441,6 @@ struct fg_dev {
 	struct power_supply	*dc_psy;
 	struct power_supply	*parallel_psy;
 	struct power_supply	*pc_port_psy;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	struct power_supply *max_verify_psy;
-#endif
-#ifdef CONFIG_MACH_XIAOMI_NABU
-	struct power_supply *max_verify_slave_psy;
-#endif
 	struct fg_irq_info	*irqs;
 	struct votable		*awake_votable;
 	struct votable		*delta_bsoc_irq_en_votable;
@@ -521,9 +464,6 @@ struct fg_dev {
 	u32			mem_if_base;
 	u32			rradc_base;
 	u32			wa_flags;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	int			cycle_count;
-#endif
 	u32			esr_wakeup_ms;
 	u32			awake_status;
 	int			batt_id_ohms;
@@ -541,10 +481,6 @@ struct fg_dev {
 	int			last_recharge_volt_mv;
 	int			delta_temp_irq_count;
 	enum esr_filter_status	esr_flt_sts;
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	int			vbatt_full_volt_uv;
-	int			vbat_critical_low_count;
-#endif
 	bool			profile_available;
 	enum prof_load_status	profile_load_status;
 	bool			battery_missing;
@@ -555,52 +491,99 @@ struct fg_dev {
 	bool			use_ima_single_mode;
 	bool			usb_present;
 	bool			twm_state;
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	bool			report_full;
-#endif
 	bool			use_dma;
 	bool			qnovo_enable;
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	bool			empty_restart_fg;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	bool			profile_already_find;
-	bool			input_present;
-	bool			batt_temp_low;
-	bool			shutdown_delay;
-	/* cold thermal related */
-	struct cold_thermal *cold_thermal_seq;
-	int			cold_thermal_len;
-	int			curr_cold_thermal_level;
-#else
-	bool			input_present;
-#endif
-#endif
 	enum fg_version		version;
 	bool			suspended;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	struct batt_params	param;
-	struct delayed_work	soc_monitor_work;
-#endif
 	struct completion	soc_update;
 	struct completion	soc_ready;
 	struct delayed_work	profile_load_work;
 	struct work_struct	status_change_work;
 	struct work_struct	esr_sw_work;
 	struct delayed_work	sram_dump_work;
-#if defined(CONFIG_MACH_XIAOMI_VAYU) || defined(CONFIG_MACH_XIAOMI_NABU)
-	int			fake_authentic;
-	int			fake_chip_ok;
-	int			maxim_cycle_count;
-	int			batt_fake_temp;
-#endif
 	struct work_struct	esr_filter_work;
 	struct alarm		esr_filter_alarm;
 	ktime_t			last_delta_temp_time;
-#ifdef CONFIG_MACH_XIAOMI_SM8150
-	struct delayed_work	empty_restart_fg_work;
-	struct delayed_work	soc_work;
-#endif
+	//ASUS BSP +++
+	struct extcon_dev	*bat_ver_extcon;
+	struct extcon_dev	*bat_id_extcon;
+//ASUS BSP ---
+//ASUS_BSP battery safety upgrade +++
+	unsigned long condition1_battery_time;
+	unsigned long condition2_battery_time;
+	int condition1_cycle_count;
+	int condition2_cycle_count;
+	unsigned long condition1_temp_vol_time;
+	unsigned long condition2_temp_vol_time;
+	unsigned long condition1_temp_time;
+	unsigned long condition2_temp_time;
+	unsigned long condition1_vol_time;
+	unsigned long condition2_vol_time;
+//ASUS_BSP battery safety upgrade ---
 };
+
+//ASUS_BSP battery safety upgrade +++
+/* Cycle Count Date Structure saved in emmc
+ * magic - magic number for data verification
+ * charge_cap_accum - Accumulated charging capacity
+ * charge_last_soc - last saved soc before reset/shutdown
+ * [0]:battery_soc [1]:system_soc [2]:monotonic_soc
+ */
+struct CYCLE_COUNT_DATA{
+	int magic;
+	int cycle_count;
+	unsigned long battery_total_time;
+	unsigned long high_vol_total_time;
+	unsigned long high_temp_total_time;
+	unsigned long high_temp_vol_time;
+	u32 reload_condition;
+};
+
+#define HIGH_TEMP   350
+#define HIGHER_TEMP 450
+#define FULL_CAPACITY_VALUE 100
+#define BATTERY_USE_TIME_CONDITION1  (12*30*24*60*60) //12Months
+#define BATTERY_USE_TIME_CONDITION2  (18*30*24*60*60) //18Months
+#define CYCLE_COUNT_CONDITION1  100
+#define CYCLE_COUNT_CONDITION2  400
+#define HIGH_TEMP_VOL_TIME_CONDITION1 (15*24*60*60)  //15Days
+#define HIGH_TEMP_VOL_TIME_CONDITION2 (30*24*60*60)  //30Days
+#define HIGH_TEMP_TIME_CONDITION1     (6*30*24*60*60) //6Months
+#define HIGH_TEMP_TIME_CONDITION2     (12*30*24*60*60) //12Months
+#define HIGH_VOL_TIME_CONDITION1     (6*30*24*60*60) //6Months
+#define HIGH_VOL_TIME_CONDITION2     (12*30*24*60*60) //12Months
+
+enum calculation_time_type {
+	TOTOL_TIME_CAL_TYPE,
+	HIGH_VOL_CAL_TYPE,
+	HIGH_TEMP_CAL_TYPE,
+	HIGH_TEMP_VOL_CAL_TYPE,
+};
+//ASUS_BSP battery safety upgrade ---
+
+//ASUS_BS battery health upgrade +++
+#define BAT_HEALTH_NUMBER_MAX 21
+struct BAT_HEALTH_DATA{
+	int magic;
+	int bat_current;
+	unsigned long long bat_current_avg;
+	unsigned long long accumulate_time; //second
+	unsigned long long accumulate_current; //uA
+	int bat_health;
+	unsigned long start_time;
+	unsigned long end_time;
+};
+struct BAT_HEALTH_DATA_BACKUP{
+    char date[20];
+    int health;
+};
+//ASUS_BS battery health upgrade ---
+
+//ASUS_BSP +++
+static const unsigned int asus_fg_extcon_cable[] = {
+	EXTCON_NONE,
+};
+//ASUS_BSP ---
 
 /* Debugfs data structures are below */
 

@@ -228,8 +228,5 @@ source "drivers/esoc/Kconfig"
 source "drivers/halls/Kconfig"
 
 source "drivers/trusty/Kconfig"
-source "drivers/exfat/zs630kl/user/Kconfig"
-
-source "drivers/exfat/zs630kl/userdebug/Kconfig"
 
 endmenu

@@ -286,8 +286,10 @@ static int msm_ion_probe(struct platform_device *pdev)
 	int i;
 
 	pdata = msm_ion_parse_dt(pdev);
-	if (IS_ERR(pdata))
-		return PTR_ERR(pdata);
+	if (IS_ERR(pdata)) {
+		err = PTR_ERR(pdata);
+		return err;
+	}
 
 
 	num_heaps = pdata->nr;
@@ -421,7 +423,9 @@ static struct platform_driver msm_ion_driver = {
 
 static int __init msm_ion_init(void)
 {
-	return platform_driver_register(&msm_ion_driver);
+	int ret = platform_driver_register(&msm_ion_driver);
+
+	return ret;
 }
 
 subsys_initcall(msm_ion_init);

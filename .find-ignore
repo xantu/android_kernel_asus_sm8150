@@ -1,0 +1,2 @@
+# Keep Soong from reading Android.bp files in this kernel tree: its
+# qti_kernel_headers module collides with the one in hardware/qcom-caf/common.

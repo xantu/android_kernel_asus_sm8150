@@ -137,7 +137,6 @@ bool bl_off_to_wait_on = false;
 static bool g_bl_full_dcs = false;
 static int g_last_bl = 0x0;
 static int g_bl_threshold = LCD_BL_THRESHOLD_BOE;
-static int g_wled_dimming_div = 10;
 
 int g_bl_debounce_target = 128;
 int g_bl_debounce_value  = 144;
@@ -1298,20 +1297,19 @@ EXPORT_SYMBOL(dsi_panel_doubleclick_enable);
 #endif
 
 //
-// dimming WLED brightness change
+// WLED brightness change
+//
+// The stock driver ramped the WLED in 10 steps with msleep(10)
+// each while holding bl_lock, stalling display commits for >100ms per request.
+// Android already animates brightness changes, so set the target directly.
 //
 static void asus_lcd_led_trigger_dim(struct dsi_backlight_config *bl, int from, int to)
 {
-	int temp;
-	int wled_level = 0;
+	int wled_level = (bl->raw_bd->props.max_brightness * to) / g_bl_threshold;
 
-	for (temp = 0; temp <= g_wled_dimming_div; temp++) {
-		wled_level = (bl->raw_bd->props.max_brightness * (from * 10 + (to - from) * temp)) /\
-				(g_bl_threshold * g_wled_dimming_div);
-		backlight_device_set_brightness(bl->raw_bd, wled_level);
-		msleep(10);
-		pr_debug("[Display] wled set to %d/%d\n", wled_level, bl->raw_bd->props.max_brightness);
-	}
+	backlight_device_set_brightness(bl->raw_bd, wled_level);
+	pr_debug("[Display] wled set to %d/%d (from bl %d)\n", wled_level,
+		 bl->raw_bd->props.max_brightness, from);
 }
 
 void dsi_panel_set_backlight_asus_logic(struct dsi_panel *panel, u32 bl_level)
